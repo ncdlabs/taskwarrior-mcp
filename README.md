@@ -12,6 +12,16 @@ The server runs as a process on the agent's machine and invokes the local `task`
 
 Taskwarrior 2.x uses the older taskd sync protocol and is not compatible with Taskwarrior 3's TaskChampion sync. Install Taskwarrior using the [official download instructions](https://taskwarrior.org/download/).
 
+## Install from npm
+
+After publication, install the command globally:
+
+```sh
+npm install --global ncdlabs-taskwarrior-mcp
+```
+
+Or let an MCP client download and run it with `npx --yes ncdlabs-taskwarrior-mcp`. The npm package has not been published yet.
+
 ## Install from source
 
 ```sh
@@ -21,7 +31,7 @@ npm ci
 npm run build
 ```
 
-The MCP client launches the server with Node and stdio. Use the absolute path to `dist/mcp-server.js` in the client configuration.
+The source build creates `dist/mcp-server.js`; MCP clients launch it over stdio.
 
 ### Codex
 
@@ -29,23 +39,25 @@ In `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.taskwarrior]
-command = "node"
-args = ["/absolute/path/to/taskwarrior-mcp/dist/mcp-server.js"]
+command = "npx"
+args = ["--yes", "ncdlabs-taskwarrior-mcp"]
 ```
 
 ### OpenCode
 
-In `opencode.json`:
+In `opencode.json` (OpenCode v2):
 
 ```jsonc
 {
   "mcp": {
-    "taskwarrior": {
-      "type": "local",
-      "command": ["node", "/absolute/path/to/taskwarrior-mcp/dist/mcp-server.js"],
-      "environment": {
-        "TASK_BIN": "/path/to/task",
-        "TASKRC": "/path/to/.taskrc"
+    "servers": {
+      "taskwarrior": {
+        "type": "local",
+        "command": ["npx", "--yes", "ncdlabs-taskwarrior-mcp"],
+        "environment": {
+          "TASK_BIN": "/path/to/task",
+          "TASKRC": "/path/to/.taskrc"
+        }
       }
     }
   }

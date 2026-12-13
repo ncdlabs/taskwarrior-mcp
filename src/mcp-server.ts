@@ -10,7 +10,7 @@
  * - TASKRC: taskrc profile path
  * - TASK_AUTO_SYNC=0: disable automatic sync around tool calls
  *
- * Run:  npx taskwarrior-mcp
+ * Run:  npx --yes ncdlabs-taskwarrior-mcp (after npm publication)
  *   or: node dist/mcp-server.js
  */
 
