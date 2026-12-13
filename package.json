@@ -1,0 +1,31 @@
+{
+  "name": "taskwarrior-mcp",
+  "version": "0.2.0",
+  "description": "Taskwarrior and TaskChampion lifecycle tools over MCP stdio",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "bin": { "taskwarrior-mcp": "./dist/mcp-server.js" },
+  "files": ["dist", "README.md", "LICENSE", "SECURITY.md"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ncdlabs/taskwarrior-mcp.git"
+  },
+  "bugs": { "url": "https://github.com/ncdlabs/taskwarrior-mcp/issues" },
+  "homepage": "https://github.com/ncdlabs/taskwarrior-mcp#readme",
+  "keywords": ["taskwarrior", "taskchampion", "mcp", "model-context-protocol", "agent-tools"],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepare": "npm run build",
+    "test": "npm run build && node --test tests/task.test.mjs tests/tools.test.mjs tests/regressions.test.mjs",
+    "test:integration": "npm run build && node --test --test-concurrency=1 tests/integration.test.mjs tests/handlers.integration.test.mjs",
+    "typecheck": "tsc --noEmit"
+  }
+}
