@@ -34,6 +34,16 @@ npm run build
 
 The source build creates `dist/mcp-server.js`; MCP clients launch it over stdio.
 
+## TaskChampion sync setup (local or remote)
+
+Use the `task_setup` MCP tool to generate a setup script for your platform:
+
+- **Local (on-machine) sync server:** `syncMode: "local"` installs Taskwarrior, installs/configures `taskchampion-sync-server` locally, creates a local service (launchd on macOS / systemd user service on Linux), and writes Taskwarrior sync settings to `~/.taskrc`.
+- **Remote sync server:** `syncMode: "remote"` installs Taskwarrior and writes Taskwarrior sync settings for an existing remote TaskChampion server (the current shared-pool setup).
+- **Taskwarrior only:** `syncMode: "none"` installs Taskwarrior without configuring sync.
+
+The generated script uses placeholders for missing secrets (`__TASKCHAMPION_CLIENT_ID__`, `__TASKCHAMPION_ENCRYPTION_SECRET__`, and for remote mode `__TASKCHAMPION_SYNC_URL__`). Replace placeholders with real values from your server administrator or generate them for a local server. Do not commit secrets.
+
 ### Codex (shared writer host)
 
 For a shared pool, set up Taskwarrior and install this package on the designated writer host. Configure SSH access for each agent host to log in as the same Unix account. In `~/.codex/config.toml`, launch the server remotely over SSH:

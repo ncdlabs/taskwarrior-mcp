@@ -504,6 +504,7 @@ describe("doctor", () => {
   it("returns all-pass summary when both checks succeed", async () => {
     fake.setResponses([
       { match: "--version", stdout: "Task 3.5.0\n" },
+      { match: "show", stdout: "sync.server.url                http://127.0.0.1:10222\nsync.server.client_id          11111111-1111-1111-1111-111111111111\nsync.encryption_secret         secret\n" },
       { match: "sync", stdout: "Sync complete\n" },
     ]);
     const result = await doctor(fake.config);

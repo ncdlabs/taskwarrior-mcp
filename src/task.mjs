@@ -540,30 +540,28 @@ export function parseListing(output) {
     .filter((line) => line.length > 0 && !/^No |^A configuration/i.test(line));
 }
 
-/** Detect OS and return install instructions for taskwarrior.
- * TaskChampion sync is built into taskwarrior 3.x — there is no separate
- * taskchampion package or sync service to install. */
-export function getInstallInstructions() {
+/** Detect OS and return install instructions for Taskwarrior and TaskChampion sync server. */
+export function getInstallInstructions(options = {}) {
   const platform = process.platform;
   const arch = process.arch;
   const isMac = platform === "darwin";
   const isLinux = platform === "linux";
   const isWin = platform === "win32";
+  const syncMode = options.syncMode ?? "none"; // none | local | remote
 
   const instructions = [];
+  const syncServer = [];
 
   if (isMac) {
     instructions.push({
       manager: "Homebrew",
       command: "brew install task",
-      note: "TaskChampion sync is built into taskwarrior 3.x — no separate package or service.",
+      note: "Taskwarrior 3.x includes TaskChampion sync client support.",
     });
-    if (arch === "arm64") {
-      instructions.push({
-        manager: "MacPorts (alternative)",
-        command: "sudo port install task",
-      });
-    }
+    instructions.push({
+      manager: "MacPorts (alternative)",
+      command: "sudo port install task",
+    });
   } else if (isLinux) {
     instructions.push({
       manager: "Debian/Ubuntu",
@@ -605,7 +603,28 @@ export function getInstallInstructions() {
     });
   }
 
-  return { platform, arch, instructions };
+  if (syncMode === "local") {
+    syncServer.push({
+      manager: "Cargo (recommended)",
+      command: "cargo install taskchampion-sync-server",
+      note: "Installs the TaskChampion sync server binary locally. Requires Rust toolchain (https://rustup.rs).",
+    });
+    if (isMac) {
+      syncServer.push({
+        manager: "Homebrew (if available)",
+        command: "brew install taskchampion-sync-server",
+        note: "Use if a formula is available in your Homebrew setup; otherwise use cargo install.",
+      });
+    }
+  } else if (syncMode === "remote") {
+    syncServer.push({
+      manager: "Remote server",
+      command: "# No local server install needed; configure taskrc to point at the remote TaskChampion sync server URL.",
+      note: "Obtain sync.server.origin (or URL), client_id, and encryption_secret from the server administrator.",
+    });
+  }
+
+  return { platform, arch, syncMode, instructions, syncServer };
 }
 
 /** Check if `task` binary exists and is executable. */
@@ -628,49 +647,207 @@ export async function checkSync(config) {
   }
 }
 
+/** Read taskrc sync-related settings (best-effort, redacts secrets). */
+export async function checkSyncConfig(config) {
+  try {
+    const output = await runTask(config, ["rc.color=off", "show"], {});
+    const lines = output.split("\n");
+    const keys = ["sync.server.origin", "sync.server.url", "sync.server.client_id", "sync.encryption_secret", "data.location"];
+    const found = {};
+    for (const line of lines) {
+      for (const key of keys) {
+        if (line.startsWith(key)) {
+          const value = line.split(/\s+/).slice(1).join(" ").trim();
+          if (key === "sync.encryption_secret") {
+            found[key] = value ? "[configured]" : "[missing]";
+          } else if (key === "sync.server.client_id") {
+            // client_id is sensitive-ish; show only presence/length
+            found[key] = value ? `[configured:${value.length} chars]` : "[missing]";
+          } else {
+            found[key] = value || "[empty]";
+          }
+        }
+      }
+    }
+    return { ok: true, settings: found };
+  } catch (error) {
+    return { ok: false, error: error.message, settings: {} };
+  }
+}
+
 /** Full environment doctor check. */
-export async function doctor(config) {
+export async function doctor(config, options = {}) {
   const binary = await checkTaskBinary(config);
-  const syncCheck = await checkSync(config);
-  const install = getInstallInstructions();
+  const syncCheck = binary.ok ? await checkSync(config) : { ok: false, error: "Skipped: task binary unavailable" };
+  const syncConfig = binary.ok ? await checkSyncConfig(config) : { ok: false, error: "Skipped: task binary unavailable", settings: {} };
+  const install = getInstallInstructions({ syncMode: options.syncMode ?? "none" });
+
+  const issues = [];
+  if (!binary.ok) issues.push("Taskwarrior binary not available");
+  if (binary.ok && !syncCheck.ok) issues.push("TaskChampion sync check failed");
+  if (binary.ok && !syncConfig.settings?.["sync.server.origin"] && !syncConfig.settings?.["sync.server.url"]) {
+    issues.push("No sync server configured in taskrc (sync.server.origin/url)");
+  }
+  if (binary.ok && !syncConfig.settings?.["sync.server.client_id"]) {
+    issues.push("No sync.client_id configured in taskrc");
+  }
+  if (binary.ok && !syncConfig.settings?.["sync.encryption_secret"]) {
+    issues.push("No sync.encryption_secret configured in taskrc");
+  }
 
   return {
     task_binary: binary,
     taskchampion_sync: syncCheck,
+    sync_config: syncConfig,
     platform: install.platform,
     arch: install.arch,
+    sync_mode: install.syncMode,
     install_instructions: install.instructions,
-    summary: binary.ok && syncCheck.ok
-      ? "All checks passed ✓"
-      : "Issues detected — see details above",
+    sync_server_instructions: install.syncServer,
+    issues,
+    summary: issues.length === 0 ? "All checks passed ✓" : `Issues detected: ${issues.join("; ")}`,
   };
 }
 
-/** Generate a platform-specific shell script to install taskwarrior. */
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+function taskrcConfigLines(options = {}) {
+  const url = options.syncServerUrl || "__TASKCHAMPION_SYNC_URL__";
+  const clientId = options.clientId || "__TASKCHAMPION_CLIENT_ID__";
+  const encryptionSecret = options.encryptionSecret || "__TASKCHAMPION_ENCRYPTION_SECRET__";
+  return [
+    `sync.server.url=${url}`,
+    `sync.server.client_id=${clientId}`,
+    `sync.encryption_secret=${encryptionSecret}`,
+  ];
+}
+
+/** Generate a platform-specific shell script to install taskwarrior and optionally configure TaskChampion sync. */
 export function generateSetupScript(options = {}) {
-  // includeSyncService is accepted for compatibility but ignored: TaskChampion
-  // sync is built into taskwarrior 3.x, there is no service to start.
-  const { includeVerify = true } = options;
-  const install = getInstallInstructions();
+  // includeSyncService accepted for compatibility.
+  const {
+    includeVerify = true,
+    syncMode = "none", // none | local | remote
+    syncServerUrl = "",
+    syncPort = 10222,
+    listenHost = "127.0.0.1",
+    dataDir = "$HOME/.local/share/taskchampion-sync-server",
+    clientId = "",
+    encryptionSecret = "",
+    taskrcPath = "$HOME/.taskrc",
+    serviceName = "taskchampion-sync-server",
+  } = options;
+
+  if (!["none", "local", "remote"].includes(syncMode)) {
+    throw new Error("syncMode must be one of: none, local, remote");
+  }
+
+  const install = getInstallInstructions({ syncMode });
+  const localUrl = `http://${listenHost}:${Number(syncPort) || 10222}`;
+  const effectiveUrl = syncMode === "local" ? localUrl : (syncServerUrl || "__TASKCHAMPION_SYNC_URL__");
   const lines = [
     "#!/usr/bin/env bash",
-    "# Generated by taskwarrior-mcp — taskwarrior setup",
+    "# Generated by taskwarrior-mcp — Taskwarrior/TaskChampion setup",
     `# Platform: ${install.platform} (${install.arch})`,
+    `# Sync mode: ${syncMode}`,
     `# Date: ${new Date().toISOString()}`,
     "",
     "set -euo pipefail",
     "",
-    "echo \"Installing taskwarrior...\"",
+    "echo \"Installing Taskwarrior (TaskChampion sync client)...\"",
     "",
   ];
 
-  // Use the first (preferred) instruction for the platform
   const primary = install.instructions[0];
   if (primary) {
     lines.push(`# ${primary.manager}`);
     lines.push(primary.command);
-    if (primary.note) {
-      lines.push(`# ${primary.note}`);
+    lines.push("");
+  }
+
+  if (syncMode === "local") {
+    lines.push("# --- Local TaskChampion sync server ---");
+    lines.push("echo \"Installing TaskChampion sync server locally...\"");
+    lines.push("if ! command -v taskchampion-sync-server >/dev/null 2>&1; then");
+    lines.push("  if command -v cargo >/dev/null 2>&1; then");
+    lines.push("    cargo install taskchampion-sync-server");
+    lines.push("  else");
+    lines.push("    echo \"taskchampion-sync-server not found and cargo is not installed.\"");
+    lines.push("    echo \"Install Rust from https://rustup.rs then re-run, or install taskchampion-sync-server manually.\"");
+    lines.push("    exit 1");
+    lines.push("  fi");
+    lines.push("fi");
+    lines.push("");
+    lines.push('DATA_DIR="${TASKCHAMPION_DATA_DIR:-$HOME/.local/share/taskchampion-sync-server}"');
+    lines.push('mkdir -p "$DATA_DIR"');
+    lines.push("");
+    if (install.platform === "darwin") {
+      lines.push("# Install a user LaunchAgent for the local TaskChampion sync server");
+      lines.push('PLIST_DIR="$HOME/Library/LaunchAgents"');
+      lines.push(`PLIST="$PLIST_DIR/${serviceName}.plist"`);
+      lines.push('mkdir -p "$PLIST_DIR" "$HOME/Library/Logs"');
+      lines.push('BIN="$(command -v taskchampion-sync-server)"');
+      lines.push('cat > "$PLIST" <<PLIST');
+      lines.push('<?xml version="1.0" encoding="UTF-8"?>');
+      lines.push('<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">');
+      lines.push('<plist version="1.0"><dict>');
+      lines.push(`  <key>Label</key><string>${serviceName}</string>`);
+      lines.push('  <key>ProgramArguments</key><array>');
+      lines.push('    <string>__BIN__</string>');
+      lines.push(`    <string>--listen</string><string>${listenHost}:${Number(syncPort) || 10222}</string>`);
+      lines.push('    <string>--data-dir</string><string>__DATA_DIR__</string>');
+      lines.push('  </array>');
+      lines.push('  <key>RunAtLoad</key><true/>');
+      lines.push('  <key>KeepAlive</key><true/>');
+      lines.push('  <key>StandardOutPath</key><string>__HOME__/Library/Logs/taskchampion-sync-server.out.log</string>');
+      lines.push('  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/taskchampion-sync-server.err.log</string>');
+      lines.push('</dict></plist>');
+      lines.push('PLIST');
+      lines.push("sed -i '' \"s|__BIN__|$BIN|g; s|__DATA_DIR__|$DATA_DIR|g; s|__HOME__|$HOME|g\" \"$PLIST\"");
+      lines.push('launchctl unload "$PLIST" >/dev/null 2>&1 || true');
+      lines.push('launchctl load "$PLIST"');
+      lines.push('echo "LaunchAgent installed: $PLIST"');
+    } else if (install.platform === "linux") {
+      lines.push("# Install a user systemd service for the local TaskChampion sync server");
+      lines.push('SERVICE_DIR="$HOME/.config/systemd/user"');
+      lines.push('mkdir -p "$SERVICE_DIR"');
+      lines.push('BIN="$(command -v taskchampion-sync-server)"');
+      lines.push(`cat > "$SERVICE_DIR/${serviceName}.service" <<SERVICE`);
+      lines.push("[Unit]");
+      lines.push("Description=TaskChampion Sync Server");
+      lines.push("After=network.target");
+      lines.push("");
+      lines.push("[Service]");
+      lines.push("Type=simple");
+      lines.push(`ExecStart=\${BIN} --listen ${listenHost}:${Number(syncPort) || 10222} --data-dir \${DATA_DIR}`);
+      lines.push("Restart=on-failure");
+      lines.push("");
+      lines.push("[Install]");
+      lines.push("WantedBy=default.target");
+      lines.push("SERVICE");
+      lines.push("systemctl --user daemon-reload");
+      lines.push(`systemctl --user enable --now ${serviceName}.service`);
+    } else {
+      lines.push("# Start the local sync server manually (no service manager template for this platform):");
+      lines.push(`echo \"Run: taskchampion-sync-server --listen ${listenHost}:${Number(syncPort) || 10222} --data-dir \\$DATA_DIR\"`);
+    }
+    lines.push("");
+  }
+
+  if (syncMode === "local" || syncMode === "remote") {
+    lines.push(`# --- Configure Taskwarrior (${syncMode} TaskChampion sync server) ---`);
+    lines.push('TASKRC_PATH="${TASKRC_PATH:-$HOME/.taskrc}"');
+    lines.push('touch "$TASKRC_PATH"');
+    for (const line of taskrcConfigLines({ syncServerUrl: effectiveUrl, clientId, encryptionSecret })) {
+      const key = line.split("=")[0];
+      lines.push(`if grep -q '^${key}=' "$TASKRC_PATH"; then echo "Keeping existing $key in $TASKRC_PATH"; else echo ${shellQuote(line)} >> "$TASKRC_PATH"; fi`);
+    }
+    if (!clientId || !encryptionSecret || (!syncServerUrl && syncMode === "remote")) {
+      lines.push('echo "NOTE: Replace __TASKCHAMPION_*__ placeholders in $TASKRC_PATH with real values before syncing."');
+      lines.push('echo "Generate a client id with: uuidgen (or python3 -c \\"import uuid; print(uuid.uuid4())\\")"');
+      lines.push('echo "Generate an encryption secret with: openssl rand -hex 32"');
     }
     lines.push("");
   }
@@ -679,8 +856,8 @@ export function generateSetupScript(options = {}) {
     lines.push("# Verify installation");
     lines.push("task --version");
     lines.push("");
-    lines.push("# Test sync (requires a configured taskrc with a sync server)");
-    lines.push("task sync || echo \"Sync failed — check your taskrc configuration\"");
+    lines.push("# Test sync (requires a configured taskrc with a reachable sync server and valid credentials)");
+    lines.push("task sync || echo \"Sync failed — check taskrc configuration, server reachability, and credentials\"");
     lines.push("");
   }
 

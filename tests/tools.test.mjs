@@ -616,17 +616,20 @@ describe("doctor tool", () => {
     it("returns doctor summary when all checks pass", async () => {
     fake.setResponses([
       { match: "--version", stdout: "Task 3.5.0\n" },
+      { match: "show", stdout: "sync.server.url                http://127.0.0.1:10222\nsync.server.client_id          11111111-1111-1111-1111-111111111111\nsync.encryption_secret         secret\n" },
       { match: "sync", stdout: "Sync complete\n" },
     ]);
     const result = JSON.parse((await tool("doctor").execute({}, ctx)).content);
     assert.equal(result.task_binary.ok, true);
     assert.equal(result.taskchampion_sync.ok, true);
+    assert.equal(result.sync_config.ok, true);
     assert.equal(result.summary, "All checks passed ✓");
   });
 
   it("returns issues when sync fails", async () => {
     fake.setResponses([
       { match: "--version", stdout: "Task 3.5.0\n" },
+      { match: "show", stdout: "sync.server.url                http://127.0.0.1:10222\nsync.server.client_id          11111111-1111-1111-1111-111111111111\nsync.encryption_secret         secret\n" },
       { match: "sync", stderr: "connection refused\n", exit: 1 },
     ]);
     const result = JSON.parse((await tool("doctor").execute({}, ctx)).content);
@@ -668,6 +671,22 @@ describe("setup tool", () => {
       () => tool("setup").execute({ write: true, outputPath: "/etc/evil.sh" }, ctx),
       /within the current directory/,
     );
+  });
+
+  it("generates a local TaskChampion sync server setup script", async () => {
+    const result = JSON.parse((await tool("setup").execute({ syncMode: "local", syncPort: 10222 }, ctx)).content);
+    assert.ok(result.script.includes("taskchampion-sync-server"));
+    assert.ok(result.script.includes("--listen"));
+    assert.ok(result.script.includes("sync.server.url=http://127.0.0.1:10222"));
+    assert.ok(result.script.includes("sync.server.client_id="));
+    assert.ok(result.script.includes("TASKRC_PATH"));
+  });
+
+  it("generates a remote TaskChampion sync setup script", async () => {
+    const result = JSON.parse((await tool("setup").execute({ syncMode: "remote", syncServerUrl: "https://sync.example.com" }, ctx)).content);
+    assert.ok(result.script.includes("sync.server.url=https://sync.example.com"));
+    assert.ok(result.script.includes("__TASKCHAMPION_CLIENT_ID__"));
+    assert.ok(!result.script.includes("launchctl load"));
   });
 });
 

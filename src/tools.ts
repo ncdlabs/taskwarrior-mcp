@@ -1082,21 +1082,37 @@ export function createTools(config: TaskConfig): ToolDef[] {
       tools.push({
         name: "doctor",
         description:
-          "Check task binary, TaskChampion sync, and show platform-specific install instructions if missing.",
-        input: objectSchema({}),
-        execute: async (_input: any, context: any) =>
-          text(await doctor(config)),
+          "Check task binary, TaskChampion sync config/connectivity, and show platform-specific install/setup instructions.",
+        input: objectSchema({
+          syncMode: { type: "string", enum: ["none", "local", "remote"], default: "none", description: "Include setup instructions for local or remote TaskChampion sync server." },
+        }),
+        execute: async (input: any, _context: any) =>
+          text(await doctor(config, { syncMode: input.syncMode ?? "none" })),
       });
 
       tools.push({
         name: "setup",
         description:
-          "Generate a platform-specific shell script to install taskwarrior (TaskChampion sync is built into 3.x). Use write:true to save directly to a file.",
+          "Generate a platform-specific shell script to install Taskwarrior and configure TaskChampion sync. Supports local (on-machine) sync server or remote sync server configuration. Use write:true to save directly to a file.",
         input: objectSchema({
+          syncMode: {
+            type: "string",
+            enum: ["none", "local", "remote"],
+            default: "none",
+            description: "TaskChampion sync setup mode: local installs/configures a local taskchampion-sync-server on this machine; remote configures taskrc for an existing remote server; none installs Taskwarrior only.",
+          },
+          syncServerUrl: { type: "string", description: "Remote TaskChampion sync server URL (remote mode). Example: http://127.0.0.1:10222 or https://sync.example.com" },
+          syncPort: { type: "number", description: "Local sync server listen port (local mode, default 10222)." },
+          listenHost: { type: "string", description: "Local sync server listen host (local mode, default 127.0.0.1)." },
+          dataDir: { type: "string", description: "Local sync server data directory (local mode)." },
+          clientId: { type: "string", description: "TaskChampion client_id to write into taskrc (optional; placeholder used if omitted)." },
+          encryptionSecret: { type: "string", description: "TaskChampion encryption_secret to write into taskrc (optional; placeholder used if omitted). Treat as sensitive." },
+          taskrcPath: { type: "string", description: "Taskrc path to configure (default $HOME/.taskrc in generated script)." },
+          serviceName: { type: "string", description: "Local service name (default taskchampion-sync-server)." },
           includeSyncService: {
             type: "boolean",
             default: true,
-            description: "Deprecated (kept for compatibility): TaskChampion sync is built into taskwarrior 3.x, no service to start.",
+            description: "Deprecated compatibility flag; local service setup is controlled by syncMode=local.",
           },
           includeVerify: {
             type: "boolean",
@@ -1118,6 +1134,15 @@ export function createTools(config: TaskConfig): ToolDef[] {
           const script = generateSetupScript({
             includeSyncService: input.includeSyncService ?? true,
             includeVerify: input.includeVerify ?? true,
+            syncMode: input.syncMode ?? "none",
+            syncServerUrl: input.syncServerUrl,
+            syncPort: input.syncPort,
+            listenHost: input.listenHost,
+            dataDir: input.dataDir,
+            clientId: input.clientId,
+            encryptionSecret: input.encryptionSecret,
+            taskrcPath: input.taskrcPath,
+            serviceName: input.serviceName,
           });
           if (input.write) {
             const fs = await import("node:fs/promises");

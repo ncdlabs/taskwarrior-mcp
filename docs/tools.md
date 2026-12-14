@@ -43,8 +43,8 @@ For multi-agent use, connect all MCP sessions to one designated writer host; see
 
 ## Diagnosis and bootstrap
 
-- `task_doctor` checks the Taskwarrior executable and sync health.
-- `task_setup` generates a platform-specific Taskwarrior installation script; it does not run the script or provision a sync server. With `write:true`, it writes inside the current working directory, refuses to overwrite by default, and requires `overwrite:true` to replace a file.
+- `task_doctor` checks the Taskwarrior executable, TaskChampion sync config/connectivity, and shows platform-specific install/setup instructions. Pass `syncMode` (`local` or `remote`) to include the matching server setup instructions.
+- `task_setup` generates a platform-specific setup script. Modes: `syncMode=none` installs Taskwarrior only; `syncMode=local` installs/configures a local `taskchampion-sync-server` on the machine (launchd on macOS, systemd user service on Linux) and writes local `taskrc` sync settings; `syncMode=remote` writes `taskrc` settings for an existing remote TaskChampion sync server. It does not run the script. With `write:true`, it writes inside the current working directory, refuses to overwrite by default, and requires `overwrite:true` to replace a file. Sensitive values (client id / encryption secret) should be provided intentionally; placeholders are used when omitted.
 - `task_auto` synchronizes, then finds and claims/starts the next eligible task, or creates and starts a task from a description. It selects from the actionable queue, which excludes already-started, waiting, blocked, review-stage, and `noauto` tasks.
 
 ## Sync and failure behavior
