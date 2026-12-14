@@ -125,7 +125,34 @@ export function createTools(config: TaskConfig): ToolDef[] {
       context: ExecContext,
     ): Promise<T> => {
       await maybeSyncBefore(context);
-      const result = await fn();
+      let result: T;
+      try {
+        result = await fn();
+      } catch (operationError) {
+        if (!config.autoSync) {
+          throw new Error(
+            `Mutation failed; partial local changes may have occurred. Automatic sync is disabled, so inspect state before retrying. ${String(operationError)}`,
+            { cause: operationError },
+          );
+        }
+        try {
+          // A handler may have completed one or more Taskwarrior commands
+          // before a later command failed. Publish/reconcile those changes
+          // before returning so another replica does not keep stale state.
+          // Do not reuse an aborted request signal: recovery must still try
+          // to reconcile any writes that completed before cancellation.
+          await maybeSyncAfter({});
+        } catch (syncError) {
+          throw new Error(
+            `Mutation failed and recovery sync failed; partial local changes may remain. Inspect task state before retrying. Operation: ${String(operationError)}; sync: ${String(syncError)}`,
+            { cause: operationError },
+          );
+        }
+        throw new Error(
+          `Mutation failed; partial local changes may have occurred. Recovery sync succeeded; inspect task state before retrying. ${String(operationError)}`,
+          { cause: operationError },
+        );
+      }
       try { await maybeSyncAfter(context); }
       catch (error) {
         throw new Error(`Local mutation applied but sync failed. Inspect state before retrying. Result: ${JSON.stringify(result)}; ${String(error)}`);
