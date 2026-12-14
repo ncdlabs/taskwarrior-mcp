@@ -222,11 +222,16 @@ describe("guards", () => {
 
   it("startGuard blocks already-started tasks", () => {
     assert.throws(
-      () => startGuard(task({ start: "20261007T100000Z" })),
+      () => startGuard(task({ tags: ["claimed"], start: "20261007T100000Z" })),
       /already started/,
     );
-    startGuard(task({ start: "20261007T100000Z" }), { force: true });
-    startGuard(task());
+    startGuard(task({ tags: ["claimed"], start: "20261007T100000Z" }), { force: true });
+    startGuard(task({ tags: ["claimed"] }));
+  });
+
+  it("startGuard requires claim before start", () => {
+    assert.throws(() => startGuard(task({ tags: [] })), /must be claimed/);
+    assert.doesNotThrow(() => startGuard(task({ tags: [] }), { force: true }));
   });
 
   it("completeGuard requires approval", () => {

@@ -74,6 +74,7 @@ The server uses the Taskwarrior configuration and data for the user account runn
 | `TASK_BIN` | Taskwarrior executable; defaults to `/opt/homebrew/bin/task` when present, otherwise `task` from `PATH` |
 | `TASKRC` | Taskwarrior configuration file for this process |
 | `TASK_AUTO_SYNC=0` | Disable automatic sync around tool operations; normally leave enabled |
+| `TASK_ALLOW_UDAS=1` | Allow custom UDA reads/writes for a Taskwarrior profile that defines those UDAs |
 
 Configure Taskwarrior 3's TaskChampion sync in `~/.taskrc` (or the file selected by `TASKRC`) on the writer host. Obtain sync configuration from the pool administrator; do not put secrets in source control, prompts, or task annotations. Agent hosts should use the MCP connection above rather than maintain independent writable replicas. The per-task file lock coordinates cooperating MCP processes on the writer host; it does not coordinate direct Taskwarrior commands or other writers that bypass this MCP server. See the [Taskwarrior sync guide](https://taskwarrior.org/docs/sync/) and [sync configuration reference](https://taskwarrior.org/docs/man/task-sync.5/).
 
@@ -83,10 +84,10 @@ The reusable agent instructions are in [`SKILL.md`](SKILL.md). They define the l
 
 ## Tool groups
 
-The server exposes 22 tools under the `task_` prefix:
+The server exposes 30 tools under the `task_` prefix:
 
-- **Find and inspect:** `task_sync`, `task_list`, `task_get`, `task_overview`, `task_agent_queue`, `task_review_queue`, `task_blocked_tasks`
-- **Create and organize:** `task_add`, `task_modify`, `task_add_dependency`, `task_record_decision`
+- **Find and inspect:** `task_sync`, `task_list`, `task_get`, `task_overview`, `task_next`, `task_agent_queue`, `task_review_queue`, `task_blocked_tasks`, `task_waiting`, `task_projects`, `task_tags`, `task_count`
+- **Create and organize:** `task_add`, `task_modify`, `task_add_dependency`, `task_remove_dependency`, `task_delete`, `task_denotate`, `task_record_decision`
 - **Claim and hand off:** `task_claim`, `task_start`, `task_annotate`, `task_stop`, `task_release`
 - **Review and finish:** `task_submit_for_review`, `task_approve`, `task_complete`
 - **Diagnose and bootstrap:** `task_doctor`, `task_setup`, `task_auto`
