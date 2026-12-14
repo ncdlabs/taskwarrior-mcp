@@ -1119,10 +1119,10 @@ export function createTools(config: TaskConfig): ToolDef[] {
           syncServerUrl: { type: "string", description: "Remote TaskChampion sync server URL (remote mode). Example: http://127.0.0.1:10222 or https://sync.example.com" },
           syncPort: { type: "number", description: "Local sync server listen port (local mode, default 10222)." },
           listenHost: { type: "string", description: "Local sync server listen host (local mode, default 127.0.0.1)." },
-          dataDir: { type: "string", description: "Local sync server data directory (local mode)." },
+          dataDir: { type: "string", description: "Local sync server data directory (local mode; TASKCHAMPION_DATA_DIR overrides it at script runtime)." },
           clientId: { type: "string", description: "TaskChampion client_id to write into taskrc (optional; placeholder used if omitted)." },
           encryptionSecret: { type: "string", description: "TaskChampion encryption_secret to write into taskrc (optional; placeholder used if omitted). Treat as sensitive." },
-          taskrcPath: { type: "string", description: "Taskrc path to configure (default $HOME/.taskrc in generated script)." },
+          taskrcPath: { type: "string", description: "Taskrc path to configure (TASKRC_PATH or TASKRC overrides it at script runtime; otherwise defaults to $HOME/.taskrc)." },
           serviceName: { type: "string", description: "Local service name (default taskchampion-sync-server)." },
           includeSyncService: {
             type: "boolean",
@@ -1278,6 +1278,15 @@ export function createTools(config: TaskConfig): ToolDef[] {
 
   const mutations = new Set(["add", "modify", "annotate", "add_dependency", "remove_dependency", "claim", "release", "start", "stop", "submit_for_review", "approve", "complete", "delete", "denotate", "record_decision", "auto"]);
   for (const tool of tools) {
+    if (Object.hasOwn(tool.input.properties ?? {}, "actor")) {
+      const execute = tool.execute;
+      tool.execute = async (input, context) => {
+        const actorRequired = tool.input.required?.includes("actor") === true;
+        const actorUsed = input.actor !== undefined || actorRequired || (tool.name === "modify" && input.note);
+        if (actorUsed) assertAllowedActor(input.actor ?? DEFAULT_ACTOR, config);
+        return execute(input, context);
+      };
+    }
     if (!mutations.has(tool.name)) continue;
     const execute = tool.execute;
     tool.execute = async (input, context) => {

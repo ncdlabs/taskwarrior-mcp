@@ -337,6 +337,12 @@ describe("runTask", () => {
     assert.equal(result, "Sync complete");
   });
 
+  it("accepts output larger than Node's default child-process buffer", async () => {
+    const stdout = "x".repeat(2 * 1024 * 1024);
+    fake.setResponses([{ match: "export", stdout }]);
+    assert.equal((await runTask(fake.config, ["export"])).length, stdout.length);
+  });
+
   it("rejects with stderr context on failure", async () => {
     fake.setResponses([{ match: "sync", stderr: "connection refused\n", exit: 1 }]);
     await assert.rejects(
@@ -810,14 +816,44 @@ describe("getInstallInstructions / generateSetupScript", () => {
   });
 
   it("generateSetupScript renders local and remote sync configuration", () => {
-    const local = generateSetupScript({ syncMode: "local", syncPort: 10222, taskrcPath: "/tmp/taskrc" });
+    const local = generateSetupScript({
+      syncMode: "local",
+      syncPort: 10222,
+      listenHost: "192.168.1.10",
+      serviceName: "taskchampion_local",
+      dataDir: "/tmp/task data",
+      taskrcPath: "/tmp/task rc",
+    });
     assert.match(local, /taskchampion-sync-server/);
-    assert.match(local, /127\.0\.0\.1:10222/);
+    assert.match(local, /192\.168\.1\.10:10222/);
     assert.match(local, /sync\.server\.url=/);
+    assert.match(local, /DATA_DIR='\/tmp\/task data'/);
+    assert.match(local, /TASKRC_PATH='\/tmp\/task rc'/);
+    assert.match(local, /export TASKRC="\$TASKRC_PATH"/);
+    assert.match(local, /taskchampion_local\.(?:service|plist)/);
+
+    const ipv6 = generateSetupScript({ syncMode: "local", listenHost: "::1" });
+    assert.match(ipv6, /http:\/\/\[::1\]:10222/);
+    assert.match(ipv6, /\[::1\]:10222/);
 
     const remote = generateSetupScript({ syncMode: "remote", syncServerUrl: "https://sync.example.com" });
     assert.match(remote, /sync\.server\.url=https:\/\/sync\.example\.com/);
     assert.match(remote, /__TASKCHAMPION_CLIENT_ID__/);
+  });
+
+  it("rejects shell metacharacters in serviceName and listenHost", () => {
+    assert.throws(
+      () => generateSetupScript({ syncMode: "local", serviceName: "safe; touch /tmp/pwned" }),
+      /serviceName/,
+    );
+    assert.throws(
+      () => generateSetupScript({ syncMode: "local", listenHost: "127.0.0.1; touch /tmp/pwned" }),
+      /listenHost/,
+    );
+    assert.throws(
+      () => generateSetupScript({ syncMode: "remote", syncServerUrl: "https://sync.example.com\nmalicious=value" }),
+      /syncServerUrl/,
+    );
   });
 
   it("generateSetupScript rejects invalid sync mode or port", () => {

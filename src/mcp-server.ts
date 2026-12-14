@@ -23,6 +23,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { resolveConfig } from "./task.mjs";
 import { createTools } from "./tools.js";
+import { SERVER_VERSION } from "./version.js";
 
 const INSTRUCTIONS = `Taskwarrior shared-pool lifecycle. Follow these rules on every task you touch:
 
@@ -36,7 +37,7 @@ const INSTRUCTIONS = `Taskwarrior shared-pool lifecycle. Follow these rules on e
 8. INSPECT FAILED MUTATIONS. A lifecycle operation may run several Taskwarrior commands. If it returns an error, inspect the task before retrying; partial local changes may have occurred. The server attempts a recovery sync when automatic sync is enabled.`;
 
 const server = new Server(
-  { name: "taskwarrior-mcp", version: "0.2.1" },
+  { name: "taskwarrior-mcp", version: SERVER_VERSION },
   { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
 );
 

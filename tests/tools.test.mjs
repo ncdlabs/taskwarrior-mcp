@@ -7,7 +7,9 @@
  */
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createTools } from "../dist/tools.js";
+import { SERVER_VERSION } from "../dist/version.js";
 import { createFakeTask } from "./helpers/fake-task.mjs";
 
 const UUID_A = "27594f5a-7c89-4d88-8b08-f33b7ef33b6e";
@@ -65,6 +67,31 @@ describe("createTools", () => {
     ];
     const actual = tools.map((t) => t.name).sort();
     assert.deepEqual(actual, expected.sort());
+  });
+
+  it("enforces the actor allowlist on every actor-bearing tool", async () => {
+    const guardedTools = createTools({ ...fake.config, allowedActors: ["alice"] });
+    const actorTools = guardedTools.filter((candidate) =>
+      Object.hasOwn(candidate.input.properties ?? {}, "actor"),
+    );
+    assert.ok(actorTools.some((candidate) => candidate.name === "approve"));
+    assert.ok(actorTools.some((candidate) => candidate.name === "release"));
+
+    for (const candidate of actorTools) {
+      await assert.rejects(
+        () => candidate.execute({ actor: "bob" }, ctx),
+        /not in TASK_ALLOWED_ACTORS/,
+        `${candidate.name} should reject an actor outside the configured allowlist`,
+      );
+    }
+    assert.deepEqual(fake.getCalls(), [], "rejected actor calls must not reach Taskwarrior");
+  });
+
+  it("keeps MCP server metadata aligned with package.json", () => {
+    const packageJson = JSON.parse(
+      readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+    );
+    assert.equal(SERVER_VERSION, packageJson.version);
   });
 });
 

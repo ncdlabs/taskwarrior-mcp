@@ -19,12 +19,14 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { hostname as osHostname } from "node:os";
+import { isIP } from "node:net";
 
 export const DEFAULT_TASK_BIN = "/opt/homebrew/bin/task";
 export const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const TAG_RE = /^[A-Za-z0-9_-]+$/;
 export const PRIORITIES = new Set(["H", "M", "L"]);
+const TASK_OUTPUT_MAX_BUFFER = 64 * 1024 * 1024;
 
 /**
  * Underscore-safe spellings (used by the Phase 6 MCP policy wrapper) mapped
@@ -96,10 +98,17 @@ export function runTask(config, args, { signal } = {}) {
     execFile(
       config.bin,
       args,
-      { encoding: "utf8", env: taskEnv(config), signal },
+      {
+        encoding: "utf8",
+        env: taskEnv(config),
+        signal,
+        maxBuffer: TASK_OUTPUT_MAX_BUFFER,
+      },
       (error, stdout, stderr) => {
         if (error) {
-          const detail = (stderr || error.message || "").trim();
+          const detail = error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+            ? `Taskwarrior output exceeded the ${TASK_OUTPUT_MAX_BUFFER / (1024 * 1024)} MiB limit; narrow the query or reduce exported data.`
+            : (stderr || error.message || "").trim();
           reject(
             new Error(`Taskwarrior operation failed: ${detail}`),
           );
@@ -804,6 +813,43 @@ function taskrcConfigLines(options = {}) {
   ];
 }
 
+function assertSingleLine(value, name) {
+  if (typeof value !== "string" || /[\r\n\0]/.test(value)) {
+    throw new Error(`${name} must be a single-line string`);
+  }
+  return value;
+}
+
+function normalizeListenHost(value) {
+  const host = assertSingleLine(value, "listenHost").trim();
+  if (!host) throw new Error("listenHost must not be empty");
+
+  const unwrapped = host.startsWith("[") && host.endsWith("]")
+    ? host.slice(1, -1)
+    : host;
+  const ipVersion = isIP(unwrapped);
+  if (ipVersion === 6) return { address: `[${unwrapped}]`, urlHost: `[${unwrapped}]` };
+  if (ipVersion === 4) return { address: unwrapped, urlHost: unwrapped };
+
+  const labels = unwrapped.split(".");
+  const validHostname = labels.every((label) =>
+    label.length > 0 && label.length <= 63 &&
+    /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label),
+  );
+  if (!validHostname || unwrapped.length > 253) {
+    throw new Error("listenHost must be a hostname or IP address");
+  }
+  return { address: unwrapped, urlHost: unwrapped };
+}
+
+function normalizeServiceName(value) {
+  const name = assertSingleLine(value, "serviceName");
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/.test(name)) {
+    throw new Error("serviceName must start with a letter or digit and contain only letters, digits, '-' or '_' (max 63 chars)");
+  }
+  return name;
+}
+
 /** Generate a platform-specific shell script to install taskwarrior and optionally configure TaskChampion sync. */
 export function generateSetupScript(options = {}) {
   // includeSyncService accepted for compatibility.
@@ -813,10 +859,10 @@ export function generateSetupScript(options = {}) {
     syncServerUrl = "",
     syncPort = 10222,
     listenHost = "127.0.0.1",
-    dataDir = "$HOME/.local/share/taskchampion-sync-server",
+    dataDir = "",
     clientId = "",
     encryptionSecret = "",
-    taskrcPath = "$HOME/.taskrc",
+    taskrcPath = "",
     serviceName = "taskchampion-sync-server",
   } = options;
 
@@ -827,9 +873,16 @@ export function generateSetupScript(options = {}) {
   if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
     throw new Error("syncPort must be an integer between 1 and 65535");
   }
+  const listenAddress = normalizeListenHost(listenHost);
+  const safeServiceName = normalizeServiceName(serviceName);
+  const configuredDataDir = dataDir ? assertSingleLine(dataDir, "dataDir") : "";
+  const configuredTaskrcPath = taskrcPath ? assertSingleLine(taskrcPath, "taskrcPath") : "";
+  for (const [name, value] of Object.entries({ syncServerUrl, clientId, encryptionSecret })) {
+    if (value) assertSingleLine(value, name);
+  }
 
   const install = getInstallInstructions({ syncMode });
-  const localUrl = `http://${listenHost}:${portNum}`;
+  const localUrl = `http://${listenAddress.urlHost}:${portNum}`;
   const effectiveUrl = syncMode === "local" ? localUrl : (syncServerUrl || "__TASKCHAMPION_SYNC_URL__");
   const lines = [
     "#!/usr/bin/env bash",
@@ -864,23 +917,26 @@ export function generateSetupScript(options = {}) {
     lines.push("  fi");
     lines.push("fi");
     lines.push("");
-    lines.push('DATA_DIR="${TASKCHAMPION_DATA_DIR:-$HOME/.local/share/taskchampion-sync-server}"');
+    lines.push('DATA_DIR="${TASKCHAMPION_DATA_DIR:-}"');
+    lines.push(configuredDataDir
+      ? `if [[ -z "$DATA_DIR" ]]; then DATA_DIR=${shellQuote(configuredDataDir)}; fi`
+      : 'if [[ -z "$DATA_DIR" ]]; then DATA_DIR="$HOME/.local/share/taskchampion-sync-server"; fi');
     lines.push('mkdir -p "$DATA_DIR"');
     lines.push("");
     if (install.platform === "darwin") {
       lines.push("# Install a user LaunchAgent for the local TaskChampion sync server");
       lines.push('PLIST_DIR="$HOME/Library/LaunchAgents"');
-      lines.push(`PLIST="$PLIST_DIR/${serviceName}.plist"`);
+      lines.push(`PLIST="$PLIST_DIR/${safeServiceName}.plist"`);
       lines.push('mkdir -p "$PLIST_DIR" "$HOME/Library/Logs"');
       lines.push('BIN="$(command -v taskchampion-sync-server)"');
       lines.push('cat > "$PLIST" <<PLIST');
       lines.push('<?xml version="1.0" encoding="UTF-8"?>');
       lines.push('<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">');
       lines.push('<plist version="1.0"><dict>');
-      lines.push(`  <key>Label</key><string>${serviceName}</string>`);
+      lines.push(`  <key>Label</key><string>${safeServiceName}</string>`);
       lines.push('  <key>ProgramArguments</key><array>');
       lines.push('    <string>__BIN__</string>');
-      lines.push(`    <string>--listen</string><string>${listenHost}:${Number(syncPort) || 10222}</string>`);
+      lines.push(`    <string>--listen</string><string>${listenAddress.address}:${portNum}</string>`);
       lines.push('    <string>--data-dir</string><string>__DATA_DIR__</string>');
       lines.push('  </array>');
       lines.push('  <key>RunAtLoad</key><true/>');
@@ -898,32 +954,36 @@ export function generateSetupScript(options = {}) {
       lines.push('SERVICE_DIR="$HOME/.config/systemd/user"');
       lines.push('mkdir -p "$SERVICE_DIR"');
       lines.push('BIN="$(command -v taskchampion-sync-server)"');
-      lines.push(`cat > "$SERVICE_DIR/${serviceName}.service" <<SERVICE`);
+      lines.push(`cat > "$SERVICE_DIR/${safeServiceName}.service" <<SERVICE`);
       lines.push("[Unit]");
       lines.push("Description=TaskChampion Sync Server");
       lines.push("After=network.target");
       lines.push("");
       lines.push("[Service]");
       lines.push("Type=simple");
-      lines.push(`ExecStart=\${BIN} --listen ${listenHost}:${Number(syncPort) || 10222} --data-dir \${DATA_DIR}`);
+      lines.push(`ExecStart=\${BIN} --listen ${listenAddress.address}:${portNum} --data-dir \${DATA_DIR}`);
       lines.push("Restart=on-failure");
       lines.push("");
       lines.push("[Install]");
       lines.push("WantedBy=default.target");
       lines.push("SERVICE");
       lines.push("systemctl --user daemon-reload");
-      lines.push(`systemctl --user enable --now ${serviceName}.service`);
+      lines.push(`systemctl --user enable --now ${safeServiceName}.service`);
     } else {
       lines.push("# Start the local sync server manually (no service manager template for this platform):");
-      lines.push(`echo \"Run: taskchampion-sync-server --listen ${listenHost}:${Number(syncPort) || 10222} --data-dir \\$DATA_DIR\"`);
+      lines.push(`echo \"Run: taskchampion-sync-server --listen ${listenAddress.address}:${portNum} --data-dir \\$DATA_DIR\"`);
     }
     lines.push("");
   }
 
   if (syncMode === "local" || syncMode === "remote") {
     lines.push(`# --- Configure Taskwarrior (${syncMode} TaskChampion sync server) ---`);
-    lines.push('TASKRC_PATH="${TASKRC_PATH:-$HOME/.taskrc}"');
+    lines.push('TASKRC_PATH="${TASKRC_PATH:-${TASKRC:-}}"');
+    lines.push(configuredTaskrcPath
+      ? `if [[ -z "$TASKRC_PATH" ]]; then TASKRC_PATH=${shellQuote(configuredTaskrcPath)}; fi`
+      : 'if [[ -z "$TASKRC_PATH" ]]; then TASKRC_PATH="$HOME/.taskrc"; fi');
     lines.push('touch "$TASKRC_PATH"');
+    lines.push('export TASKRC="$TASKRC_PATH"');
     for (const line of taskrcConfigLines({ syncServerUrl: effectiveUrl, clientId, encryptionSecret })) {
       const key = line.split("=")[0];
       lines.push(`if grep -q '^${key}=' "$TASKRC_PATH"; then echo "Keeping existing $key in $TASKRC_PATH"; else echo ${shellQuote(line)} >> "$TASKRC_PATH"; fi`);

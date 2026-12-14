@@ -36,9 +36,11 @@ const key = args.join(' ');
 for (const resp of control.responses || []) {
   if (key.includes(resp.match)) {
     if (resp.once) { control.responses.splice(control.responses.indexOf(resp), 1); fs.writeFileSync(controlFile, JSON.stringify(control)); }
-    if (resp.stdout) process.stdout.write(resp.stdout);
-    if (resp.stderr) process.stderr.write(resp.stderr);
-    process.exit(resp.exit || 0);
+    const writes = [];
+    if (resp.stdout) writes.push(new Promise(resolve => process.stdout.write(resp.stdout, resolve)));
+    if (resp.stderr) writes.push(new Promise(resolve => process.stderr.write(resp.stderr, resolve)));
+    Promise.all(writes).then(() => process.exit(resp.exit || 0));
+    return;
   }
 }
 process.exit(0);
