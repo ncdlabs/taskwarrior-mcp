@@ -16,4 +16,8 @@ Use the Taskwarrior MCP tools for substantive work that should persist across se
 7. **Use UUIDs.** Numeric task IDs are local to a replica and must not be used for cross-agent references.
 8. **Respect owner decisions.** Do not make product, security, or public-facing decisions for the owner. Record what decision is needed and leave the work open.
 
-The tools provide workflow checks, not authenticated authorization. Actor labels are supplied by callers. They do not prove identity, enforce authorization against a malicious client, or make TaskChampion sync a distributed locking system.
+## Shared-pool connection
+
+For a pool used by multiple agents, connect every agent to the MCP server on one designated Taskwarrior writer host. Do not point independent MCP servers on different hosts at the same TaskChampion pool. The writer host's filesystem locks serialize cooperating MCP processes that use the same Unix account and Taskwarrior profile. Direct Taskwarrior commands and other writers bypass those locks.
+
+The tools provide workflow checks, not authenticated authorization. Actor labels are supplied by callers. They do not prove identity or enforce authorization against a malicious client. TaskChampion sync replicates task history; it does not provide distributed task-claim locking.
