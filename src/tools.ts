@@ -24,6 +24,7 @@
 import {
   approveGuard,
   applyTagFilter,
+  applyTaskFilters,
   assertActionable,
   assertActor,
   assertUuid,
@@ -38,11 +39,13 @@ import {
   generateSetupScript,
   getTask,
   hasTag,
+  isActionableTask,
   isDrainClaimed,
   lastClaimActor,
   normalizeTags,
   parseListing,
   runTask,
+  sortTasks,
   startGuard,
   sync,
   withTaskLock,
@@ -95,6 +98,7 @@ export interface TaskConfig {
   bin: string;
   taskrc?: string;
   autoSync: boolean;
+  allowUdas?: boolean;
   lockRoot?: string;
 }
 
@@ -163,13 +167,10 @@ export function createTools(config: TaskConfig): ToolDef[] {
 
   const tools: ToolDef[] = [];
     const actionableQueue = async (context: ExecContext, project?: string) => {
-      const args = ["+PENDING", "-ACTIVE", "-WAITING", "-BLOCKED"];
+      const args = ["status:pending", "-BLOCKED"];
       if (project) args.push(`project:${project}`);
       const tasks = await exportTasks(config, args, { signal: context.signal }) as Task[];
-      const now = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
-      return tasks.filter(t => t.status === "pending" && !t.start && (!t.scheduled || t.scheduled <= now) &&
-        !["noauto", "drain-failed", "drain-claimed", "blocked", "ready-for-review", "review", "approved"].some(tag => hasTag(t, tag)))
-        .sort((a, b) => (b.urgency ?? 0) - (a.urgency ?? 0) || String(a.uuid).localeCompare(String(b.uuid)));
+      return sortTasks(tasks.filter((t) => isActionableTask(t)), "urgency", true);
     };
 
 
@@ -203,6 +204,11 @@ export function createTools(config: TaskConfig): ToolDef[] {
               items: UUID_SCHEMA,
               description: "Blocking task UUIDs.",
             },
+            udas: {
+              type: "object",
+              description: "Custom UDA values (requires TASK_ALLOW_UDAS=1 on a profile that defines them). Use null to clear.",
+              additionalProperties: { anyOf: [{ type: "string" }, { type: "number" }, { type: "boolean" }, { type: "null" }] },
+            },
             annotations: {
               type: "array",
               items: { type: "string" },
@@ -217,7 +223,7 @@ export function createTools(config: TaskConfig): ToolDef[] {
             await mutate(async () => {
               const actor = input.actor ?? DEFAULT_ACTOR;
               assertActor(actor);
-              const setArgs = buildSetArgs(input);
+              const setArgs = buildSetArgs(input, { allowUdas: config.allowUdas === true });
               const output = await runTask(
                 config,
                 ["rc.verbose=new-uuid", "add", input.description, ...setArgs],
@@ -248,16 +254,25 @@ export function createTools(config: TaskConfig): ToolDef[] {
       tools.push({
         name: "list",
         description:
-          "List tasks with structured filters. Hyphenated tags are filtered client-side for correctness.",
+          "List tasks with structured filters. Supports text search, priority/date filters, sorting, and pagination. Hyphenated tags are filtered client-side for correctness.",
         input: objectSchema({
           status: STATUS_SCHEMA,
           project: { type: "string" },
+          project_prefix: { type: "string", description: "Match projects starting with this prefix (client-side)." },
           tags: { ...TAG_LIST_SCHEMA, description: "Only tasks carrying all these tags." },
           exclude_tags: {
             type: "array",
             items: { type: "string" },
             description: "Exclude tasks carrying any of these tags.",
           },
+          search: { type: "string", description: "Case-insensitive substring match against description/annotations (client-side)." },
+          priority: PRIORITY_SCHEMA,
+          due_before: { type: "string", description: "Only tasks due on/before this timestamp/date." },
+          due_after: { type: "string", description: "Only tasks due on/after this timestamp/date." },
+          overdue: { type: "boolean", description: "Only pending tasks whose due date is in the past." },
+          sort: { type: "string", enum: ["urgency", "due", "entry", "modified", "start", "project", "description", "priority"], default: "urgency" },
+          descending: { type: "boolean", description: "Sort direction (default depends on sort field)." },
+          offset: { type: "number", description: "Result offset for pagination (default 0)." },
           limit: {
             type: "number",
             description: "Max tasks returned (default 50, max 500).",
@@ -282,12 +297,14 @@ export function createTools(config: TaskConfig): ToolDef[] {
           filterArgs.push(filter);
           if (input.project) filterArgs.push(`project:${input.project}`);
           const limit = Math.min(Math.max(input.limit ?? 50, 1), 500);
+          const offset = Math.max(input.offset ?? 0, 0);
           let tasks = (await exportTasks(config, filterArgs, {
             signal: context.signal,
           })) as Task[];
-          tasks = applyTagFilter(tasks, input.tags ?? [], input.exclude_tags ?? []);
-          const sliced = tasks.slice(0, limit);
-          return text({ tasks: sliced, count: sliced.length, total_matching: tasks.length });
+          tasks = applyTaskFilters(tasks, input);
+          tasks = sortTasks(tasks, input.sort ?? "urgency", input.descending);
+          const sliced = tasks.slice(offset, offset + limit);
+          return text({ tasks: sliced, count: sliced.length, total_matching: tasks.length, offset, limit });
         },
       });
 
@@ -302,7 +319,7 @@ export function createTools(config: TaskConfig): ToolDef[] {
       tools.push({
         name: "modify",
         description:
-          "Modify description, project, priority, dates, or tags of one task by UUID. Custom UDAs are refused (shared pool defines none).",
+          "Modify description, project, priority, dates, tags, dependencies, or UDAs (when enabled) of one task by UUID. Use clear to unset fields.",
         input: objectSchema(
           {
             uuid: UUID_SCHEMA,
@@ -316,6 +333,18 @@ export function createTools(config: TaskConfig): ToolDef[] {
             recur: { type: "string" },
             add_tags: TAG_LIST_SCHEMA,
             remove_tags: TAG_LIST_SCHEMA,
+            depends: { type: "array", items: UUID_SCHEMA, description: "Dependency UUIDs to add." },
+            remove_depends: { type: "array", items: UUID_SCHEMA, description: "Dependency UUIDs to remove." },
+            clear: {
+              type: "array",
+              items: { type: "string", enum: ["project", "priority", "due", "scheduled", "wait", "until", "recur", "depends"] },
+              description: "Fields to clear.",
+            },
+            udas: {
+              type: "object",
+              description: "Custom UDA values (requires TASK_ALLOW_UDAS=1). Use null to clear.",
+              additionalProperties: { anyOf: [{ type: "string" }, { type: "number" }, { type: "boolean" }, { type: "null" }] },
+            },
             note: {
               type: "string",
               description: "Optional note recorded as an annotation.",
@@ -328,9 +357,9 @@ export function createTools(config: TaskConfig): ToolDef[] {
           text(
             await mutate(async () => {
               assertUuid(input.uuid);
-              const args = buildModifyArgs(input);
+              const args = buildModifyArgs(input, { allowUdas: config.allowUdas === true });
               if (args.length === 0 && !input.note) {
-                throw new Error("Nothing to modify: pass a field, tag change, or note.");
+                throw new Error("Nothing to modify: pass a field, tag change, dependency change, clear, UDA, or note.");
               }
               if (args.length > 0) {
                 await runTask(config, [input.uuid, "modify", ...args], {
@@ -399,6 +428,30 @@ export function createTools(config: TaskConfig): ToolDef[] {
               await runTask(
                 config,
                 [input.uuid, "modify", `depends:${input.depends_on}`],
+                { signal: context.signal },
+              );
+              return await getTask(config, input.uuid, {
+                signal: context.signal,
+              });
+            }, context),
+          ),
+      });
+
+      tools.push({
+        name: "remove_dependency",
+        description: "Remove a dependency from a task (depends:-UUID).",
+        input: objectSchema({ uuid: UUID_SCHEMA, depends_on: UUID_SCHEMA }, [
+          "uuid",
+          "depends_on",
+        ]),
+        execute: async (input: any, context: any) =>
+          text(
+            await mutate(async () => {
+              assertUuid(input.uuid);
+              assertUuid(input.depends_on);
+              await runTask(
+                config,
+                [input.uuid, "modify", `depends:-${input.depends_on}`],
                 { signal: context.signal },
               );
               return await getTask(config, input.uuid, {
@@ -699,9 +752,80 @@ export function createTools(config: TaskConfig): ToolDef[] {
               });
               const completedTask = await getTask(config, input.uuid, {
                 signal: context.signal,
-              });
+              }) as Task;
               if (completedTask.status !== "completed") throw new Error(`Task ${input.uuid} did not reach completed status`);
-              return { uuid: input.uuid, status: completedTask.status };
+              return completedTask;
+            }, context),
+          ),
+      });
+
+      tools.push({
+        name: "delete",
+        description:
+          "Delete a task (soft delete). Use for mistaken/obsolete tasks. Requires a reason; use force for non-pending tasks where appropriate.",
+        input: objectSchema(
+          {
+            uuid: UUID_SCHEMA,
+            actor: ACTOR_SCHEMA,
+            reason: { type: "string", description: "Why the task is being deleted." },
+            force: { type: "boolean", description: "Allow deleting non-pending tasks." },
+          },
+          ["uuid", "actor", "reason"],
+        ),
+        execute: async (input: any, context: any) =>
+          text(
+            await mutate(async () => {
+              assertUuid(input.uuid);
+              assertActor(input.actor);
+              if (!input.reason?.trim()) throw new Error("reason is required");
+              const task = (await getTask(config, input.uuid, { signal: context.signal })) as Task;
+              if (!input.force && task.status !== "pending" && task.status !== "waiting") {
+                throw new Error(`Task status is ${JSON.stringify(task.status)}; pass force:true to delete non-pending/waiting tasks`);
+              }
+              if (task.status === "deleted") return { uuid: input.uuid, status: "deleted", already_deleted: true };
+              await runTask(
+                config,
+                [input.uuid, "annotate", formatAnnotation(input.actor, "deleted", input.reason)],
+                { signal: context.signal },
+              );
+              await runTask(config, ["rc.confirmation=off", input.uuid, "delete"], { signal: context.signal });
+              const deleted = (await getTask(config, input.uuid, { signal: context.signal })) as Task;
+              if (deleted.status !== "deleted") throw new Error(`Task ${input.uuid} did not reach deleted status`);
+              return { uuid: input.uuid, status: deleted.status };
+            }, context),
+          ),
+      });
+
+      tools.push({
+        name: "denotate",
+        description:
+          "Remove an annotation from a task by exact annotation description text. Use task_get first to copy the exact annotation text.",
+        input: objectSchema(
+          {
+            uuid: UUID_SCHEMA,
+            actor: ACTOR_SCHEMA,
+            annotation: { type: "string", description: "Exact annotation description to remove." },
+            note: { type: "string", description: "Optional audit note added after denotation." },
+          },
+          ["uuid", "actor", "annotation"],
+        ),
+        execute: async (input: any, context: any) =>
+          text(
+            await mutate(async () => {
+              assertUuid(input.uuid);
+              assertActor(input.actor);
+              if (typeof input.annotation !== "string" || !input.annotation.trim()) {
+                throw new Error("annotation must be a non-empty exact annotation description");
+              }
+              await runTask(config, [input.uuid, "denotate", input.annotation], { signal: context.signal });
+              if (input.note?.trim()) {
+                await runTask(
+                  config,
+                  [input.uuid, "annotate", formatAnnotation(input.actor, "denoted", input.note)],
+                  { signal: context.signal },
+                );
+              }
+              return await getTask(config, input.uuid, { signal: context.signal });
             }, context),
           ),
       });
@@ -709,7 +833,7 @@ export function createTools(config: TaskConfig): ToolDef[] {
       tools.push({
         name: "agent_queue",
         description:
-          "Pending actionable tasks for one actor (claimed by or annotated by them, not yet in review).",
+          "Pending tasks currently claimed by an actor (not in review/approved). Use task_next for unclaimed actionable work.",
         input: objectSchema({
           actor: ACTOR_SCHEMA,
           limit: { type: "number", description: "Max tasks (default 50, max 500)." },
@@ -751,6 +875,23 @@ export function createTools(config: TaskConfig): ToolDef[] {
       });
 
       tools.push({
+        name: "next",
+        description:
+          "Read-only actionable queue (same selection rules as task_auto): pending, not started/waiting/blocked/review/noauto, sorted by urgency.",
+        input: objectSchema({
+          project: { type: "string" },
+          limit: { type: "number", description: "Max tasks (default 20, max 500)." },
+        }),
+        execute: async (input: any, context: any) => {
+          await maybeSyncBefore(context);
+          const limit = Math.min(Math.max(input.limit ?? 20, 1), 500);
+          const queue = await actionableQueue(context, input.project);
+          const sliced = queue.slice(0, limit);
+          return text({ tasks: sliced, count: sliced.length, total_matching: queue.length });
+        },
+      });
+
+      tools.push({
         name: "blocked_tasks",
         description: "Pending blocked tasks.",
         input: objectSchema({
@@ -765,6 +906,85 @@ export function createTools(config: TaskConfig): ToolDef[] {
           const blocked = tasks;
           const sliced = blocked.slice(0, limit);
           return text({ tasks: sliced, count: sliced.length, total_matching: blocked.length });
+        },
+      });
+
+      tools.push({
+        name: "waiting",
+        description: "List waiting tasks (hidden until their wait date).",
+        input: objectSchema({
+          project: { type: "string" },
+          limit: { type: "number", description: "Max tasks (default 50, max 500)." },
+        }),
+        execute: async (input: any, context: any) => {
+          await maybeSyncBefore(context);
+          const limit = Math.min(Math.max(input.limit ?? 50, 1), 500);
+          const args = ["status:waiting"];
+          if (input.project) args.push(`project:${input.project}`);
+          const tasks = sortTasks((await exportTasks(config, args, { signal: context.signal })) as Task[], "wait", false);
+          const sliced = tasks.slice(0, limit);
+          return text({ tasks: sliced, count: sliced.length, total_matching: tasks.length });
+        },
+      });
+
+      tools.push({
+        name: "projects",
+        description: "List Taskwarrior projects.",
+        input: objectSchema({}),
+        execute: async (_input: any, context: any) => {
+          await maybeSyncBefore(context);
+          const output = await runTask(config, ["projects"], { signal: context.signal });
+          return text({ projects: parseListing(output) });
+        },
+      });
+
+      tools.push({
+        name: "tags",
+        description: "List Taskwarrior tags.",
+        input: objectSchema({}),
+        execute: async (_input: any, context: any) => {
+          await maybeSyncBefore(context);
+          const output = await runTask(config, ["tags"], { signal: context.signal });
+          return text({ tags: parseListing(output) });
+        },
+      });
+
+      tools.push({
+        name: "count",
+        description: "Count tasks matching filters. Uses Taskwarrior count when possible; falls back to filtered export for tag/search filters.",
+        input: objectSchema({
+          status: STATUS_SCHEMA,
+          project: { type: "string" },
+          tags: TAG_LIST_SCHEMA,
+          exclude_tags: { type: "array", items: { type: "string" } },
+          search: { type: "string" },
+          priority: PRIORITY_SCHEMA,
+          due_before: { type: "string" },
+          due_after: { type: "string" },
+          overdue: { type: "boolean" },
+        }),
+        execute: async (input: any, context: any) => {
+          await maybeSyncBefore(context);
+          const status = input.status ?? "pending";
+          const statusFilter: Record<string, string> = {
+            pending: "status:pending",
+            completed: "status:completed",
+            deleted: "status:deleted",
+            waiting: "status:waiting",
+            recurring: "status:recurring",
+            all: "status:pending,completed,deleted,waiting,recurring",
+          };
+          const filter = statusFilter[status];
+          if (!filter) throw new Error(`Unsupported status filter: ${status}`);
+          const filterArgs = [filter];
+          if (input.project) filterArgs.push(`project:${input.project}`);
+          const needsClientFilter = !!(input.tags?.length || input.exclude_tags?.length || input.search || input.priority || input.due_before || input.due_after || input.overdue);
+          if (!needsClientFilter) {
+            return text({ count: await countTasks(config, filterArgs, { signal: context.signal }), filtered: false });
+          }
+          let tasks = (await exportTasks(config, filterArgs, { signal: context.signal })) as Task[];
+          tasks = applyTaskFilters(tasks, input);
+          return text({ count: tasks.length, filtered: true });
         },
       });
 
@@ -987,20 +1207,21 @@ export function createTools(config: TaskConfig): ToolDef[] {
 
           const uuid = target.uuid;
           const task = await withTaskLock(config, uuid, () => mutate(async () => {
-            const current = await getTask(config, uuid, { signal: context.signal });
-            if (!hasTag(current, "claimed")) claimGuard(current, actor);
-            else if (lastClaimActor(current) !== actor) throw new Error("Task is owned by another actor");
-            // Claim if not already claimed
+            const current = await getTask(config, uuid, { signal: context.signal }) as Task;
             if (!hasTag(current, "claimed")) {
+              claimGuard(current, actor, { force: input.force === true });
               await runTask(config, [uuid, "modify", "+claimed"], { signal: context.signal });
               await runTask(
                 config,
                 [uuid, "annotate", formatAnnotation(actor, "claimed", "auto-claimed from queue")],
                 { signal: context.signal },
               );
+            } else if (lastClaimActor(current) !== actor && input.force !== true) {
+              throw new Error("Task is owned by another actor");
             }
-            // Start if not already started
-            if (!target.start || input.force) {
+            const refreshed = (await getTask(config, uuid, { signal: context.signal })) as Task;
+            startGuard(refreshed, { force: input.force === true });
+            if (!refreshed.start || input.force === true) {
               await runTask(config, [uuid, "start"], { signal: context.signal });
               await runTask(
                 config,
@@ -1015,7 +1236,7 @@ export function createTools(config: TaskConfig): ToolDef[] {
         },
       });
 
-  const mutations = new Set(["add", "modify", "annotate", "add_dependency", "claim", "release", "start", "stop", "submit_for_review", "approve", "complete", "record_decision", "auto"]);
+  const mutations = new Set(["add", "modify", "annotate", "add_dependency", "remove_dependency", "claim", "release", "start", "stop", "submit_for_review", "approve", "complete", "delete", "denotate", "record_decision", "auto"]);
   for (const tool of tools) {
     if (!mutations.has(tool.name)) continue;
     const execute = tool.execute;

@@ -49,6 +49,7 @@ export function resolveConfig(options = {}) {
   const bin = options.taskBin ?? process.env.TASK_BIN ?? defaultTaskBin();
   const taskrc = options.taskrc ?? process.env.TASKRC ?? undefined;
   const autoSync = options.autoSync ?? (process.env.TASK_AUTO_SYNC !== "0");
+  const allowUdas = options.allowUdas ?? (process.env.TASK_ALLOW_UDAS === "1");
   if (typeof bin !== "string" || !bin.trim()) {
     throw new Error("Invalid Taskwarrior MCP configuration: TASK_BIN must be a non-empty path");
   }
@@ -58,7 +59,10 @@ export function resolveConfig(options = {}) {
   if (typeof autoSync !== "boolean") {
     throw new Error("Invalid Taskwarrior MCP configuration: autoSync must be a boolean");
   }
-  return { bin, taskrc, autoSync };
+  if (typeof allowUdas !== "boolean") {
+    throw new Error("Invalid Taskwarrior MCP configuration: allowUdas must be a boolean");
+  }
+  return { bin, taskrc, autoSync, allowUdas };
 }
 
 function taskEnv(config) {
@@ -216,6 +220,82 @@ export function applyTagFilter(tasks, includeTags = [], excludeTags = []) {
   });
 }
 
+function parseTwTimestamp(value) {
+  if (typeof value !== "string" || !value) return undefined;
+  // Taskwarrior export format: 20260410T120000Z
+  const m = value.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/);
+  if (!m) {
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? undefined : d;
+  }
+  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]));
+}
+
+function compareTwTimestamp(value, bound, direction) {
+  const left = parseTwTimestamp(value);
+  const right = parseTwTimestamp(bound) ?? (typeof bound === "string" ? new Date(bound) : undefined);
+  if (!left || !right || Number.isNaN(right.getTime())) return true;
+  return direction === "before" ? left <= right : left >= right;
+}
+
+/** Apply structured client-side filters that are awkward/unsafe as raw CLI filters. */
+export function applyTaskFilters(tasks, input = {}) {
+  let out = applyTagFilter(tasks, input.tags ?? [], input.exclude_tags ?? []);
+  if (input.search) {
+    const needle = String(input.search).toLowerCase();
+    out = out.filter((t) => String(t.description ?? "").toLowerCase().includes(needle) ||
+      (Array.isArray(t.annotations) && t.annotations.some((a) => String(a?.description ?? "").toLowerCase().includes(needle))));
+  }
+  if (input.priority) out = out.filter((t) => t.priority === input.priority);
+  if (input.project_prefix) out = out.filter((t) => String(t.project ?? "").startsWith(String(input.project_prefix)));
+  if (input.due_before) out = out.filter((t) => t.due && compareTwTimestamp(t.due, input.due_before, "before"));
+  if (input.due_after) out = out.filter((t) => t.due && compareTwTimestamp(t.due, input.due_after, "after"));
+  if (input.overdue === true) {
+    const now = new Date();
+    out = out.filter((t) => {
+      const due = parseTwTimestamp(t.due);
+      return !!due && due < now && t.status === "pending";
+    });
+  }
+  if (input.waiting === true) out = out.filter((t) => t.status === "waiting" || (!!t.wait && parseTwTimestamp(t.wait) > new Date()));
+  return out;
+}
+
+export function sortTasks(tasks, sortBy = "urgency", descending) {
+  const desc = descending ?? (sortBy === "urgency" || sortBy === "modified" || sortBy === "entry");
+  const dir = desc ? -1 : 1;
+  const key = (t) => {
+    switch (sortBy) {
+      case "urgency": return Number(t.urgency ?? 0);
+      case "due": return parseTwTimestamp(t.due)?.getTime() ?? Number.MAX_SAFE_INTEGER;
+      case "entry": return parseTwTimestamp(t.entry)?.getTime() ?? 0;
+      case "modified": return parseTwTimestamp(t.modified)?.getTime() ?? 0;
+      case "start": return parseTwTimestamp(t.start)?.getTime() ?? 0;
+      case "project": return String(t.project ?? "");
+      case "description": return String(t.description ?? "").toLowerCase();
+      case "priority": return ({ H: 3, M: 2, L: 1 }[t.priority] ?? 0);
+      default: return Number(t.urgency ?? 0);
+    }
+  };
+  return [...tasks].sort((a, b) => {
+    const ka = key(a);
+    const kb = key(b);
+    if (ka < kb) return -1 * dir;
+    if (ka > kb) return 1 * dir;
+    return String(a.uuid ?? "").localeCompare(String(b.uuid ?? ""));
+  });
+}
+
+export function isActionableTask(task, now = new Date()) {
+  const nowTs = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+  if (task.status !== "pending") return false;
+  if (task.start) return false;
+  if (task.scheduled && task.scheduled > nowTs) return false;
+  if (task.wait && task.wait > nowTs) return false;
+  const blocked = ["noauto", "drain-failed", "drain-claimed", "blocked", "ready-for-review", "review", "approved"];
+  return !blocked.some((tag) => hasTag(task, tag));
+}
+
 /** Find the actor of the most recent `[actor] claimed:` annotation, if any. */
 export function lastClaimActor(task) {
   const annotations = Array.isArray(task.annotations)
@@ -292,6 +372,9 @@ export function claimGuard(task, actor, { force = false, overrideDrainClaim = fa
 /** Guard for start. Taskwarrior tracks active work via the `start` field. */
 export function startGuard(task, { force = false, overrideDrainClaim = false, overrideReason = "" } = {}) {
   assertActionable(task, { force });
+  if (!force && !hasTag(task, "claimed") && !isDrainClaimed(task)) {
+    throw new Error("Task must be claimed before starting work (use task_claim first, or retry with force:true)");
+  }
   if (isDrainClaimed(task) && task.start && !overrideDrainClaim) {
     if (force === true) {
       throw new Error(
@@ -332,6 +415,8 @@ const MUTABLE_DATE_FIELDS = new Set([
   "until",
   "recur",
 ]);
+const CLEARABLE_FIELDS = new Set(["project", "priority", "due", "scheduled", "wait", "until", "recur", "depends"]);
+const UDA_KEY_RE = /^[A-Za-z][A-Za-z0-9_.-]*$/;
 
 function assertDateField(name, value) {
   if (typeof value !== "string" || value.trim().length === 0) {
@@ -339,32 +424,55 @@ function assertDateField(name, value) {
   }
 }
 
+function normalizeClearFields(clear = []) {
+  if (!Array.isArray(clear)) throw new Error("clear must be an array of field names");
+  for (const field of clear) {
+    if (!CLEARABLE_FIELDS.has(field)) {
+      throw new Error(`Cannot clear ${JSON.stringify(field)}; allowed: ${[...CLEARABLE_FIELDS].join(", ")}`);
+    }
+  }
+  return clear;
+}
+
 /**
- * Build `task add` modification args from structured input.
- * Rejects UDA-style fields: the shared pool defines no custom UDAs and the
- * CLI would silently rewrite the description instead of failing.
+ * Build `task add`/`task modify` set args from structured input.
+ * Rejects UDA-style fields by default: the shared pool defines no custom UDAs
+ * and the CLI would silently rewrite the description instead of failing.
  */
-export function buildSetArgs(input = {}) {
+export function buildSetArgs(input = {}, { allowUdas = false } = {}) {
   const args = [];
+  const clear = normalizeClearFields(input.clear || []);
+  const clearSet = new Set(clear);
+
   if (input.project !== undefined) {
     if (typeof input.project !== "string" || input.project.length === 0) {
       throw new Error("project must be a non-empty string");
     }
     args.push(`project:${input.project}`);
+  } else if (clearSet.has("project")) {
+    args.push("project:");
   }
+
   if (input.priority !== undefined) {
     if (!PRIORITIES.has(input.priority)) {
       throw new Error('priority must be one of "H", "M", "L"');
     }
     args.push(`priority:${input.priority}`);
+  } else if (clearSet.has("priority")) {
+    args.push("priority:");
   }
+
   for (const field of MUTABLE_DATE_FIELDS) {
     if (input[field] !== undefined) {
       assertDateField(field, input[field]);
       args.push(`${field}:${input[field]}`);
+    } else if (clearSet.has(field)) {
+      args.push(`${field}:`);
     }
   }
+
   for (const tag of normalizeTags(input.tags || [])) args.push(`+${tag}`);
+
   if (input.depends !== undefined) {
     const deps = Array.isArray(input.depends) ? input.depends : [input.depends];
     for (const dep of deps) {
@@ -372,17 +480,45 @@ export function buildSetArgs(input = {}) {
       args.push(`depends:${dep}`);
     }
   }
+  if (input.remove_depends !== undefined) {
+    const deps = Array.isArray(input.remove_depends) ? input.remove_depends : [input.remove_depends];
+    for (const dep of deps) {
+      assertUuid(dep);
+      args.push(`depends:-${dep}`);
+    }
+  }
+  if (clearSet.has("depends")) {
+    args.push("depends:");
+  }
+
   if (input.udas !== undefined) {
-    throw new Error(
-      "Custom UDAs are not defined on the shared TaskChampion pool and CLI writes would corrupt the description. " +
-        "Omit `udas`, or point the server at a profile that defines them (TASKRC) with allowUdas:true.",
-    );
+    if (!allowUdas) {
+      throw new Error(
+        "Custom UDAs are not defined on the shared TaskChampion pool and CLI writes would corrupt the description. " +
+          "Omit `udas`, or point the server at a profile that defines them (TASKRC) with TASK_ALLOW_UDAS=1.",
+      );
+    }
+    if (!input.udas || typeof input.udas !== "object" || Array.isArray(input.udas)) {
+      throw new Error("udas must be an object mapping UDA names to scalar values");
+    }
+    for (const [key, value] of Object.entries(input.udas)) {
+      if (!UDA_KEY_RE.test(key)) throw new Error(`Invalid UDA key ${JSON.stringify(key)}`);
+      if (value === null || value === undefined) {
+        args.push(`${key}:`);
+      } else if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+        const rendered = String(value);
+        if (rendered.length === 0) throw new Error(`UDA ${key} value must not be empty; use null to clear`);
+        args.push(`${key}:${rendered}`);
+      } else {
+        throw new Error(`UDA ${key} value must be a string, number, boolean, or null`);
+      }
+    }
   }
   return args;
 }
 
 /** Build `task <uuid> modify` args from structured input. */
-export function buildModifyArgs(input = {}) {
+export function buildModifyArgs(input = {}, options = {}) {
   const args = [];
   if (input.description !== undefined) {
     if (typeof input.description !== "string" || input.description.length === 0) {
@@ -390,7 +526,7 @@ export function buildModifyArgs(input = {}) {
     }
     args.push(input.description);
   }
-  args.push(...buildSetArgs(input));
+  args.push(...buildSetArgs(input, options));
   for (const tag of normalizeTags(input.add_tags || [])) args.push(`+${tag}`);
   for (const tag of normalizeTags(input.remove_tags || [])) args.push(`-${tag}`);
   return args;

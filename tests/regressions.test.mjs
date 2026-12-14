@@ -58,7 +58,7 @@ test('claim allows in-review tasks with force',()=>fixture(async(f,t)=>{
 test('auto ignores noauto, future scheduled and review tasks',()=>fixture(async(f,t)=>{
  f.setResponses([{match:'export',stdout:[{uuid,status:'pending',tags:['noauto']},{uuid,status:'pending',scheduled:'29990101T000000Z'},{uuid,status:'pending',tags:['ready-for-review']}].map(JSON.stringify).join('\n')}]);
  assert.equal(JSON.parse((await t('auto').execute({actor:'a',project:'target'},{})).content).action,'none_found');
- assert.ok(f.getCalls().some(c=>c.includes('project:target')&&c.includes('-BLOCKED')));
+ assert.ok(f.getCalls().some(c=>c.includes('project:target')&&c.includes('status:pending')));
 }));
 test('blocked query uses dependency-aware virtual filter',()=>fixture(async(f,t)=>{
  f.setResponses([{match:'export',stdout:JSON.stringify({uuid,status:'pending',depends:['22222222-2222-4222-8222-222222222222']})+'\n'}]);

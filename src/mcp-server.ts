@@ -2,13 +2,14 @@
 /**
  * taskwarrior-mcp: Model Context Protocol server for Taskwarrior/TaskChampion.
  *
- * Exposes 22 Taskwarrior lifecycle tools over MCP stdio for Codex, OpenCode,
+ * Exposes Taskwarrior lifecycle tools over MCP stdio for Codex, OpenCode,
  * and other MCP clients.
  *
  * Configuration via environment:
  * - TASK_BIN: task binary (default /opt/homebrew/bin/task, falls back to PATH)
  * - TASKRC: taskrc profile path
  * - TASK_AUTO_SYNC=0: disable automatic sync around tool calls
+ * - TASK_ALLOW_UDAS=1: allow custom UDA writes (only for profiles that define them)
  *
  * Run:  npx --yes ncdlabs-taskwarrior-mcp
  *   or: node dist/mcp-server.js
@@ -35,7 +36,7 @@ const INSTRUCTIONS = `Taskwarrior shared-pool lifecycle. Follow these rules on e
 8. INSPECT FAILED MUTATIONS. A lifecycle operation may run several Taskwarrior commands. If it returns an error, inspect the task before retrying; partial local changes may have occurred. The server attempts a recovery sync when automatic sync is enabled.`;
 
 const server = new Server(
-  { name: "taskwarrior-mcp", version: "0.2.0" },
+  { name: "taskwarrior-mcp", version: "0.2.1" },
   { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
 );
 
