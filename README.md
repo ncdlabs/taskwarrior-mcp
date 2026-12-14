@@ -85,6 +85,10 @@ The server uses the Taskwarrior configuration and data for the user account runn
 | `TASKRC` | Taskwarrior configuration file for this process |
 | `TASK_AUTO_SYNC=0` | Disable automatic sync around tool operations; normally leave enabled |
 | `TASK_ALLOW_UDAS=1` | Allow custom UDA reads/writes for a Taskwarrior profile that defines those UDAs |
+| `TASK_WRITER_HOST` | Designated writer hostname; when set, mutations are refused on other hosts |
+| `TASK_ALLOWED_ACTORS` | Comma-separated allowlist of actor names; when set, other actors are rejected |
+| `TASK_REQUIRE_ACTOR=1` | Reject missing/blank/default `agent` actor values |
+| `TASK_GLOBAL_MUTATION_LOCK=0` | Disable the process-local global mutation lock (not recommended for shared writer hosts) |
 
 Configure Taskwarrior 3's TaskChampion sync in `~/.taskrc` (or the file selected by `TASKRC`) on the writer host. Obtain sync configuration from the pool administrator; do not put secrets in source control, prompts, or task annotations. Agent hosts should use the MCP connection above rather than maintain independent writable replicas. The per-task file lock coordinates cooperating MCP processes on the writer host; it does not coordinate direct Taskwarrior commands or other writers that bypass this MCP server. See the [Taskwarrior sync guide](https://taskwarrior.org/docs/sync/) and [sync configuration reference](https://taskwarrior.org/docs/man/task-sync.5/).
 

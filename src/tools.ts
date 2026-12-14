@@ -26,8 +26,9 @@ import {
   applyTagFilter,
   applyTaskFilters,
   assertActionable,
-  assertActor,
+  assertAllowedActor,
   assertUuid,
+  assertWriterHost,
   buildModifyArgs,
   buildSetArgs,
   claimGuard,
@@ -48,6 +49,7 @@ import {
   sortTasks,
   startGuard,
   sync,
+  withMutationLock,
   withTaskLock,
 } from "./task.mjs";
 
@@ -100,6 +102,10 @@ export interface TaskConfig {
   autoSync: boolean;
   allowUdas?: boolean;
   lockRoot?: string;
+  writerHost?: string;
+  allowedActors?: string[];
+  requireActor?: boolean;
+  globalMutationLock?: boolean;
 }
 
 export interface ToolDef {
@@ -128,40 +134,43 @@ export function createTools(config: TaskConfig): ToolDef[] {
       fn: () => Promise<T>,
       context: ExecContext,
     ): Promise<T> => {
-      await maybeSyncBefore(context);
-      let result: T;
-      try {
-        result = await fn();
-      } catch (operationError) {
-        if (!config.autoSync) {
-          throw new Error(
-            `Mutation failed; partial local changes may have occurred. Automatic sync is disabled, so inspect state before retrying. ${String(operationError)}`,
-            { cause: operationError },
-          );
-        }
+      assertWriterHost(config);
+      return await withMutationLock(config, async () => {
+        await maybeSyncBefore(context);
+        let result: T;
         try {
-          // A handler may have completed one or more Taskwarrior commands
-          // before a later command failed. Publish/reconcile those changes
-          // before returning so another replica does not keep stale state.
-          // Do not reuse an aborted request signal: recovery must still try
-          // to reconcile any writes that completed before cancellation.
-          await maybeSyncAfter({});
-        } catch (syncError) {
+          result = await fn();
+        } catch (operationError) {
+          if (!config.autoSync) {
+            throw new Error(
+              `Mutation failed; partial local changes may have occurred. Automatic sync is disabled, so inspect state before retrying. ${String(operationError)}`,
+              { cause: operationError },
+            );
+          }
+          try {
+            // A handler may have completed one or more Taskwarrior commands
+            // before a later command failed. Publish/reconcile those changes
+            // before returning so another replica does not keep stale state.
+            // Do not reuse an aborted request signal: recovery must still try
+            // to reconcile any writes that completed before cancellation.
+            await maybeSyncAfter({});
+          } catch (syncError) {
+            throw new Error(
+              `Mutation failed and recovery sync failed; partial local changes may remain. Inspect task state before retrying. Operation: ${String(operationError)}; sync: ${String(syncError)}`,
+              { cause: operationError },
+            );
+          }
           throw new Error(
-            `Mutation failed and recovery sync failed; partial local changes may remain. Inspect task state before retrying. Operation: ${String(operationError)}; sync: ${String(syncError)}`,
+            `Mutation failed; partial local changes may have occurred. Recovery sync succeeded; inspect task state before retrying. ${String(operationError)}`,
             { cause: operationError },
           );
         }
-        throw new Error(
-          `Mutation failed; partial local changes may have occurred. Recovery sync succeeded; inspect task state before retrying. ${String(operationError)}`,
-          { cause: operationError },
-        );
-      }
-      try { await maybeSyncAfter(context); }
-      catch (error) {
-        throw new Error(`Local mutation applied but sync failed. Inspect state before retrying. Result: ${JSON.stringify(result)}; ${String(error)}`);
-      }
-      return result;
+        try { await maybeSyncAfter(context); }
+        catch (error) {
+          throw new Error(`Local mutation applied but sync failed. Inspect state before retrying. Result: ${JSON.stringify(result)}; ${String(error)}`);
+        }
+        return result;
+      });
     };
 
 
@@ -222,7 +231,7 @@ export function createTools(config: TaskConfig): ToolDef[] {
           text(
             await mutate(async () => {
               const actor = input.actor ?? DEFAULT_ACTOR;
-              assertActor(actor);
+              assertAllowedActor(actor, config);
               const setArgs = buildSetArgs(input, { allowUdas: config.allowUdas === true });
               const output = await runTask(
                 config,
@@ -416,18 +425,16 @@ export function createTools(config: TaskConfig): ToolDef[] {
       tools.push({
         name: "add_dependency",
         description: "Record that one task is blocked by another (depends).",
-        input: objectSchema({ uuid: UUID_SCHEMA, depends_on: UUID_SCHEMA }, [
-          "uuid",
-          "depends_on",
-        ]),
+        input: objectSchema({ uuid: UUID_SCHEMA, depends_on: UUID_SCHEMA, dependsOn: UUID_SCHEMA }, ["uuid"]),
         execute: async (input: any, context: any) =>
           text(
             await mutate(async () => {
+              const dep = input.depends_on ?? input.dependsOn;
               assertUuid(input.uuid);
-              assertUuid(input.depends_on);
+              assertUuid(dep);
               await runTask(
                 config,
-                [input.uuid, "modify", `depends:${input.depends_on}`],
+                [input.uuid, "modify", `depends:${dep}`],
                 { signal: context.signal },
               );
               return await getTask(config, input.uuid, {
@@ -440,18 +447,16 @@ export function createTools(config: TaskConfig): ToolDef[] {
       tools.push({
         name: "remove_dependency",
         description: "Remove a dependency from a task (depends:-UUID).",
-        input: objectSchema({ uuid: UUID_SCHEMA, depends_on: UUID_SCHEMA }, [
-          "uuid",
-          "depends_on",
-        ]),
+        input: objectSchema({ uuid: UUID_SCHEMA, depends_on: UUID_SCHEMA, dependsOn: UUID_SCHEMA }, ["uuid"]),
         execute: async (input: any, context: any) =>
           text(
             await mutate(async () => {
+              const dep = input.depends_on ?? input.dependsOn;
               assertUuid(input.uuid);
-              assertUuid(input.depends_on);
+              assertUuid(dep);
               await runTask(
                 config,
-                [input.uuid, "modify", `depends:-${input.depends_on}`],
+                [input.uuid, "modify", `depends:-${dep}`],
                 { signal: context.signal },
               );
               return await getTask(config, input.uuid, {
@@ -479,7 +484,7 @@ export function createTools(config: TaskConfig): ToolDef[] {
           text(
             await mutate(async () => {
               assertUuid(input.uuid);
-              assertActor(input.actor);
+              assertAllowedActor(input.actor, config);
               const task = (await getTask(config, input.uuid, {
                 signal: context.signal,
               })) as Task;
@@ -776,13 +781,13 @@ export function createTools(config: TaskConfig): ToolDef[] {
           text(
             await mutate(async () => {
               assertUuid(input.uuid);
-              assertActor(input.actor);
+              assertAllowedActor(input.actor, config);
               if (!input.reason?.trim()) throw new Error("reason is required");
               const task = (await getTask(config, input.uuid, { signal: context.signal })) as Task;
+              if (task.status === "deleted") return { uuid: input.uuid, status: "deleted", already_deleted: true };
               if (!input.force && task.status !== "pending" && task.status !== "waiting") {
                 throw new Error(`Task status is ${JSON.stringify(task.status)}; pass force:true to delete non-pending/waiting tasks`);
               }
-              if (task.status === "deleted") return { uuid: input.uuid, status: "deleted", already_deleted: true };
               await runTask(
                 config,
                 [input.uuid, "annotate", formatAnnotation(input.actor, "deleted", input.reason)],
@@ -813,9 +818,17 @@ export function createTools(config: TaskConfig): ToolDef[] {
           text(
             await mutate(async () => {
               assertUuid(input.uuid);
-              assertActor(input.actor);
+              assertAllowedActor(input.actor, config);
               if (typeof input.annotation !== "string" || !input.annotation.trim()) {
                 throw new Error("annotation must be a non-empty exact annotation description");
+              }
+              const before = (await getTask(config, input.uuid, { signal: context.signal })) as Task;
+              const matches = (Array.isArray(before.annotations) ? before.annotations : []).filter((a: any) => a?.description === input.annotation);
+              if (matches.length === 0) {
+                throw new Error("No annotation matched the exact description; use task_get to copy the exact annotation text");
+              }
+              if (matches.length > 1) {
+                throw new Error(`Annotation text is ambiguous (${matches.length} matches); add/remove a unique annotation or use task modify flows`);
               }
               await runTask(config, [input.uuid, "denotate", input.annotation], { signal: context.signal });
               if (input.note?.trim()) {
@@ -840,7 +853,7 @@ export function createTools(config: TaskConfig): ToolDef[] {
         }),
         execute: async (input: any, context: any) => {
           await maybeSyncBefore(context);
-          assertActor(input.actor);
+          assertAllowedActor(input.actor, config);
           const limit = Math.min(Math.max(input.limit ?? 50, 1), 500);
           const tasks = (await exportTasks(config, ["status:pending"], {
             signal: context.signal,
@@ -1009,8 +1022,8 @@ export function createTools(config: TaskConfig): ToolDef[] {
         execute: async (input: any, context: any) =>
           text(
             await mutate(async () => {
-              assertActor(input.actor ?? DEFAULT_ACTOR);
               const actor = input.actor ?? DEFAULT_ACTOR;
+              assertAllowedActor(actor, config);
               if (typeof input.decision !== "string" || input.decision.trim().length === 0) {
                 throw new Error("decision must be a non-empty string");
               }
@@ -1055,20 +1068,22 @@ export function createTools(config: TaskConfig): ToolDef[] {
         name: "overview",
         description:
           "Board overview: pending/blocked/review/claimed counts plus project and tag listings. Good session-start call.",
-        input: objectSchema({}),
-        execute: async (_input: any, context: any) => {
+        input: objectSchema({ project: { type: "string", description: "Optional project filter for counts." } }),
+        execute: async (input: any, context: any) => {
           await maybeSyncBefore(context);
+          const projectFilter = input.project ? [`project:${input.project}`] : [];
           const [projectsOut, tagsOut, pending, pendingTasks] = await Promise.all([
             runTask(config, ["projects"], { signal: context.signal }),
             runTask(config, ["tags"], { signal: context.signal }),
-            countTasks(config, ["status:pending"], { signal: context.signal }),
-            exportTasks(config, ["status:pending"], { signal: context.signal }),
+            countTasks(config, ["status:pending", ...projectFilter], { signal: context.signal }),
+            exportTasks(config, ["status:pending", ...projectFilter], { signal: context.signal }),
           ]);
           // Tag counts are filtered client-side: hyphenated tags (e.g.
           // +ready-for-review) mis-parse in CLI filter expressions, so
           // `task count +ready-for-review` over-counts.
           const tasks = pendingTasks as Task[];
           return text({
+            project: input.project ?? null,
             pending,
             blocked: applyTagFilter(tasks, ["blocked"]).length,
             ready_for_review: applyTagFilter(tasks, ["ready-for-review"]).length,
@@ -1184,7 +1199,7 @@ export function createTools(config: TaskConfig): ToolDef[] {
         }),
         execute: async (input: any, context: any) => {
           const actor = input.actor ?? DEFAULT_ACTOR;
-          assertActor(actor);
+          assertAllowedActor(actor, config);
 
           await maybeSyncBefore(context);
 

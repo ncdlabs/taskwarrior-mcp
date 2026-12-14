@@ -37,9 +37,15 @@ if (process.env.TASKWARRIOR_MCP_INTEGRATION !== "1" || !process.env.TASKRC || !p
 const config = resolveConfig({});
 const TEST_TAG = "mcp-test";
 const TEST_ACTOR = "mcp-test";
+const SKIP_SYNC = process.env.TASKWARRIOR_MCP_SKIP_SYNC === "1";
 
 // Track created tasks for cleanup
 const createdUuids = [];
+
+async function maybeSync() {
+  if (SKIP_SYNC) return { ok: true, output: "skipped (TASKWARRIOR_MCP_SKIP_SYNC=1)" };
+  return sync(config);
+}
 
 async function cleanup() {
   for (const uuid of createdUuids) {
@@ -65,17 +71,17 @@ async function createTestTask(description, extraArgs = []) {
 
 describe("integration: Taskwarrior MCP tools", () => {
   before(async () => {
-    await sync(config);
+    await maybeSync();
   });
 
   after(async () => {
     await cleanup();
-    await sync(config);
+    await maybeSync();
   });
 
   describe("task_sync", () => {
-    it("syncs successfully", async () => {
-      const result = await sync(config);
+    it("syncs successfully (or is explicitly skipped for isolated local run)", async () => {
+      const result = await maybeSync();
       assert.equal(result.ok, true);
       assert.ok(result.output.length > 0);
     });
@@ -312,6 +318,7 @@ describe("integration: Taskwarrior MCP tools", () => {
 
     it("startGuard blocks already-started tasks", async () => {
       const uuid = await createTestTask("Integration test: double-start");
+      await runTask(config, [uuid, "modify", "+claimed"]);
       await runTask(config, [uuid, "start"]);
       const task = await getTask(config, uuid);
       assert.throws(
@@ -469,7 +476,11 @@ describe("integration: Taskwarrior MCP tools", () => {
     it("runs doctor checks", async () => {
       const result = await doctor(config);
       assert.ok(result.task_binary.ok);
-      assert.ok(result.taskchampion_sync.ok);
+      if (!SKIP_SYNC) {
+        assert.ok(result.taskchampion_sync.ok);
+      } else {
+        assert.equal(typeof result.taskchampion_sync.ok, "boolean");
+      }
       assert.ok(result.platform);
       assert.ok(result.arch);
       assert.ok(Array.isArray(result.install_instructions));

@@ -76,3 +76,129 @@ test('setup refuses overwrite and symlink escape', async()=>{
   await assert.rejects(()=>t.execute({write:true,outputPath:'escape/install.sh'},{}),/escapes/);
  } finally {process.chdir(prev);await rm(root,{recursive:true,force:true});await rm(outside,{recursive:true,force:true});}
 });
+
+
+test('mutate reports recovery sync success when a mutation fails mid-way (autoSync on)', async () => {
+  const fake = createFakeTask();
+  const t = (name) => createTools({ ...fake.config, autoSync: true }).find(x => x.name === name);
+  try {
+    fake.setResponses([
+      { match: 'sync', stdout: 'Sync ok\n', once: true }, // maybeSyncBefore
+      { match: 'export', stdout: JSON.stringify({ uuid, status: 'pending', tags: ['approved'] }) + '\n', once: true },
+      { match: 'annotate', stdout: 'Annotation added.\n', once: true },
+      { match: 'done', stderr: 'boom\n', exit: 1, once: true }, // operation fails after partial local change
+      { match: 'sync', stdout: 'Sync ok\n', once: true }, // recovery sync
+    ]);
+    await assert.rejects(
+      () => t('complete').execute({ uuid, actor: 'a' }, {}),
+      (err) => /Recovery sync succeeded; inspect task state before retrying/.test(err.message) && /boom/.test(err.message),
+    );
+  } finally { fake.cleanup(); }
+});
+
+test('mutate reports recovery sync failure when recovery sync also fails', async () => {
+  const fake = createFakeTask();
+  const t = (name) => createTools({ ...fake.config, autoSync: true }).find(x => x.name === name);
+  try {
+    fake.setResponses([
+      { match: 'sync', stdout: 'Sync ok\n', once: true }, // maybeSyncBefore
+      { match: 'export', stdout: JSON.stringify({ uuid, status: 'pending', tags: ['approved'] }) + '\n', once: true },
+      { match: 'annotate', stdout: 'Annotation added.\n', once: true },
+      { match: 'done', stderr: 'boom\n', exit: 1, once: true },
+      { match: 'sync', stderr: 'net down\n', exit: 1, once: true }, // recovery sync fails
+    ]);
+    await assert.rejects(
+      () => t('complete').execute({ uuid, actor: 'a' }, {}),
+      (err) => /recovery sync failed; partial local changes may remain/.test(err.message) && /net down/.test(err.message),
+    );
+  } finally { fake.cleanup(); }
+});
+
+test('mutate reports disabled-autoSync warning when operation fails', async () => {
+  const fake = createFakeTask();
+  // createFakeTask defaults autoSync true; override by recreating tools with autoSync false config
+  const config = { ...fake.config, autoSync: false };
+  const t = (name) => createTools(config).find(x => x.name === name);
+  try {
+    fake.setResponses([
+      { match: 'export', stdout: JSON.stringify({ uuid, status: 'pending', tags: ['approved'] }) + '\n' },
+      { match: 'annotate', stdout: 'Annotation added.\n' },
+      { match: 'done', stderr: 'boom\n', exit: 1 },
+    ]);
+    await assert.rejects(
+      () => t('complete').execute({ uuid, actor: 'a' }, {}),
+      (err) => /Automatic sync is disabled/.test(err.message) && /partial local changes may have occurred/.test(err.message),
+    );
+  } finally {
+    fake.cleanup();
+  }
+});
+
+test('delete refuses non-pending without force and is idempotent for deleted tasks', () => fixture(async (f, t) => {
+  f.setResponses([
+    { match: 'export', stdout: JSON.stringify({ uuid, status: 'completed' }) + '\n' },
+  ]);
+  await assert.rejects(() => t('delete').execute({ uuid, actor: 'a', reason: 'mistake' }, {}), /force:true/);
+
+  const fake2 = createFakeTask();
+  const t2 = (name) => createTools(fake2.config).find(x => x.name === name);
+  try {
+    fake2.setResponses([
+      { match: 'export', stdout: JSON.stringify({ uuid, status: 'deleted' }) + '\n' },
+    ]);
+    const r = JSON.parse((await t2('delete').execute({ uuid, actor: 'a', reason: 'mistake' }, {})).content);
+    assert.equal(r.already_deleted, true);
+    assert.equal(fake2.getCalls().filter(c => c.includes('delete')).length, 0);
+  } finally { fake2.cleanup(); }
+}));
+
+test('denotate rejects missing or ambiguous annotation text', () => fixture(async (f, t) => {
+  f.setResponses([
+    { match: 'export', stdout: JSON.stringify({ uuid, status: 'pending', annotations: [{ description: 'x' }] }) + '\n' },
+  ]);
+  await assert.rejects(() => t('denotate').execute({ uuid, actor: 'a', annotation: 'nope' }, {}), /No annotation matched/);
+
+  const fake2 = createFakeTask();
+  const t2 = (name) => createTools(fake2.config).find(x => x.name === name);
+  try {
+    fake2.setResponses([
+      { match: 'export', stdout: JSON.stringify({ uuid, status: 'pending', annotations: [{ description: 'dup' }, { description: 'dup' }] }) + '\n' },
+    ]);
+    await assert.rejects(() => t2('denotate').execute({ uuid, actor: 'a', annotation: 'dup' }, {}), /ambiguous/);
+  } finally { fake2.cleanup(); }
+}));
+
+test('start requires claim unless forced', () => fixture(async (f, t) => {
+  f.setResponses([
+    { match: 'export', stdout: JSON.stringify({ uuid, status: 'pending', tags: [] }) + '\n' },
+  ]);
+  await assert.rejects(() => t('start').execute({ uuid, actor: 'a' }, {}), /must be claimed/);
+}));
+
+test('release rejects non-pending tasks without force path', () => fixture(async (f, t) => {
+  f.setResponses([
+    { match: 'export', stdout: JSON.stringify({ uuid, status: 'completed', tags: ['claimed'] }) + '\n' },
+  ]);
+  await assert.rejects(() => t('release').execute({ uuid, actor: 'a' }, {}), /not pending/);
+}));
+
+test('complete refuses when task never reaches completed status', () => fixture(async (f, t) => {
+  // export before, annotate, done, then export after still shows pending => error
+  f.setResponses([
+    { match: 'export', once: true, stdout: JSON.stringify({ uuid, status: 'pending', tags: ['approved'] }) + '\n' },
+    { match: 'annotate', stdout: 'Annotation added.\n' },
+    { match: 'done', stdout: 'Done.\n' },
+    { match: 'export', stdout: JSON.stringify({ uuid, status: 'pending', tags: ['approved'] }) + '\n' },
+  ]);
+  await assert.rejects(() => t('complete').execute({ uuid, actor: 'a' }, {}), /did not reach completed status/);
+}));
+
+test('delete refuses when task never reaches deleted status', () => fixture(async (f, t) => {
+  f.setResponses([
+    { match: 'export', once: true, stdout: JSON.stringify({ uuid, status: 'pending' }) + '\n' },
+    { match: 'annotate', stdout: 'Annotation added.\n' },
+    { match: 'delete', stdout: 'Deleted.\n' },
+    { match: 'export', stdout: JSON.stringify({ uuid, status: 'pending' }) + '\n' },
+  ]);
+  await assert.rejects(() => t('delete').execute({ uuid, actor: 'a', reason: 'x' }, {}), /did not reach deleted status/);
+}));

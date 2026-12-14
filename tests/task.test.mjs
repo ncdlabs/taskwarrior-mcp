@@ -4,14 +4,18 @@ import {
   UUID_RE,
   TAG_CANONICAL,
   applyTagFilter,
+  applyTaskFilters,
   approveGuard,
   assertActionable,
   assertActor,
+  assertAllowedActor,
   assertUuid,
+  assertWriterHost,
   buildModifyArgs,
   buildSetArgs,
   claimGuard,
   checkSync,
+  checkSyncConfig,
   checkTaskBinary,
   completeGuard,
   countTasks,
@@ -22,6 +26,7 @@ import {
   getInstallInstructions,
   getTask,
   hasTag,
+  isActionableTask,
   isDrainClaimed,
   lastClaimActor,
   normalizeTag,
@@ -29,8 +34,11 @@ import {
   parseListing,
   resolveConfig,
   runTask,
+  sortTasks,
   startGuard,
   sync,
+  withMutationLock,
+  withTaskLock,
 } from "../src/task.mjs";
 import { createFakeTask } from "./helpers/fake-task.mjs";
 
@@ -502,6 +510,7 @@ describe("doctor", () => {
   afterEach(() => { fake.cleanup(); });
 
   it("returns all-pass summary when both checks succeed", async () => {
+    fake.config.writerHost = (await import('node:os')).hostname();
     fake.setResponses([
       { match: "--version", stdout: "Task 3.5.0\n" },
       { match: "show", stdout: "sync.server.url                http://127.0.0.1:10222\nsync.server.client_id          11111111-1111-1111-1111-111111111111\nsync.encryption_secret         secret\n" },
@@ -557,6 +566,22 @@ describe("generateSetupScript", () => {
     const script = generateSetupScript({ includeVerify: false });
     assert.ok(!script.includes("# Verify installation"));
     assert.ok(!script.includes("task --version"));
+  });
+});
+
+describe("production safety guards", () => {
+  it("assertWriterHost allows when unset and rejects mismatches", async () => {
+    assert.doesNotThrow(() => assertWriterHost({}));
+    const { hostname } = await import('node:os');
+    assert.doesNotThrow(() => assertWriterHost({ writerHost: hostname() }));
+    assert.throws(() => assertWriterHost({ writerHost: 'definitely-not-this-host' }), /designated .*writer host/i);
+  });
+
+  it("assertAllowedActor enforces allowlist and requireActor", () => {
+    assert.doesNotThrow(() => assertAllowedActor('alice', {}));
+    assert.throws(() => assertAllowedActor('bob', { allowedActors: ['alice'] }), /TASK_ALLOWED_ACTORS/);
+    assert.doesNotThrow(() => assertAllowedActor('alice', { allowedActors: ['alice'] }));
+    assert.throws(() => assertAllowedActor('agent', { requireActor: true }), /explicit actor is required/);
   });
 });
 
@@ -618,5 +643,204 @@ describe("edge cases", () => {
   it("formatAnnotation accepts actor at exactly 80 chars", () => {
     const actor80 = "x".repeat(80);
     assert.doesNotThrow(() => formatAnnotation(actor80, "a", "d"));
+  });
+});
+
+
+describe("applyTaskFilters", () => {
+  const tasks = [
+    { uuid: UUID_A, status: "pending", project: "alpha", description: "Fix Login Bug", priority: "H", tags: ["bug"] },
+    { uuid: UUID_B, status: "waiting", project: "beta", description: "Write docs", priority: "L", tags: ["docs"] },
+  ];
+
+  it("filters by status, project, search, priority, and tags", () => {
+    assert.equal(applyTaskFilters(tasks, { status: "pending" }).length, 1);
+    assert.equal(applyTaskFilters(tasks, { status: "all" }).length, 2);
+    assert.equal(applyTaskFilters(tasks, { project: "alpha" })[0].uuid, UUID_A);
+    assert.equal(applyTaskFilters(tasks, { search: "login" })[0].uuid, UUID_A);
+    assert.equal(applyTaskFilters(tasks, { priority: "L" })[0].uuid, UUID_B);
+    assert.equal(applyTaskFilters(tasks, { tags: ["bug"] })[0].uuid, UUID_A);
+    assert.equal(applyTaskFilters(tasks, { exclude_tags: ["bug"] })[0].uuid, UUID_B);
+  });
+});
+
+describe("sortTasks", () => {
+  it("sorts by urgency descending by default and handles missing values", () => {
+    const sorted = sortTasks([
+      { uuid: UUID_B, urgency: 1, description: "b" },
+      { uuid: UUID_A, urgency: 5, description: "a" },
+    ]);
+    assert.deepEqual(sorted.map((t) => t.uuid), [UUID_A, UUID_B]);
+  });
+
+  it("sorts by due ascending with missing due last and by description", () => {
+    const byDue = sortTasks([
+      { uuid: UUID_B, due: "20261220T000000Z" },
+      { uuid: UUID_A, due: "20261210T000000Z" },
+      { uuid: "33333333-3333-4333-8333-333333333333" },
+    ], "due", false);
+    assert.deepEqual(byDue.map((t) => t.uuid), [UUID_A, UUID_B, "33333333-3333-4333-8333-333333333333"]);
+    const byDesc = sortTasks([{ description: "z" }, { description: "a" }], "description", false);
+    assert.deepEqual(byDesc.map((t) => t.description), ["a", "z"]);
+  });
+});
+
+describe("isActionableTask", () => {
+  const now = new Date("2026-12-14T00:00:00Z");
+  it("accepts plain pending tasks", () => {
+    assert.equal(isActionableTask({ status: "pending", tags: [] }, now), true);
+  });
+  it("rejects non-pending, blocked, waiting, scheduled-future, started, and review/approved", () => {
+    for (const t of [
+      { status: "waiting" },
+      { status: "pending", tags: ["blocked"] },
+      { status: "pending", tags: ["drain-claimed"] },
+      { status: "pending", tags: ["drain-failed"] },
+      { status: "pending", wait: "2999-01-01T00:00:00Z" },
+      { status: "pending", scheduled: "2999-01-01T00:00:00Z" },
+      { status: "pending", start: "20261213T000000Z" },
+      { status: "pending", tags: ["ready-for-review"] },
+      { status: "pending", tags: ["approved"] },
+      { status: "pending", tags: ["noauto"] },
+    ]) {
+      assert.equal(isActionableTask(t, now), false, JSON.stringify(t));
+    }
+  });
+  it("allows past scheduled/wait", () => {
+    assert.equal(isActionableTask({ status: "pending", scheduled: "2020-01-01T00:00:00Z", tags: [] }, now), true);
+    assert.equal(isActionableTask({ status: "pending", wait: "2020-01-01T00:00:00Z", tags: [] }, now), true);
+  });
+});
+
+describe("assertActionable force", () => {
+  it("force allows non-pending but still rejects missing uuid-shaped objects? no-op on status when forced", () => {
+    assert.doesNotThrow(() => assertActionable({ status: "completed" }, { force: true }));
+  });
+});
+
+describe("assertWriterHost", () => {
+  it("allows when no writer host configured", () => {
+    assert.doesNotThrow(() => assertWriterHost({}));
+  });
+  it("rejects when hostname does not match", () => {
+    assert.throws(() => assertWriterHost({ writerHost: "definitely-not-this-host" }), /writer|TASK_WRITER_HOST/i);
+  });
+});
+
+describe("assertAllowedActor", () => {
+  it("allows when no allowlist configured", () => {
+    assert.doesNotThrow(() => assertAllowedActor("anyone", {}));
+  });
+  it("rejects empty actor when requireActor is set", () => {
+    assert.throws(() => assertAllowedActor(undefined, { requireActor: true }), /actor/);
+    assert.throws(() => assertAllowedActor("   ", { requireActor: true }), /actor/);
+  });
+  it("enforces allowlist case-insensitively", () => {
+    const cfg = { allowedActors: ["OpenCode", "Agent-1"] };
+    assert.doesNotThrow(() => assertAllowedActor("opencode", cfg));
+    assert.doesNotThrow(() => assertAllowedActor("AGENT-1", cfg));
+    assert.throws(() => assertAllowedActor("intruder", cfg), /not in TASK_ALLOWED_ACTORS/);
+  });
+});
+
+describe("buildSetArgs / buildModifyArgs", () => {
+  it("builds basic field args and normalizes tags", () => {
+    const args = buildSetArgs({ project: "p", priority: "H", due: "tomorrow", tags: ["ready_for_review"] });
+    assert.deepEqual(args, ["project:p", "priority:H", "due:tomorrow", "+ready-for-review"]);
+  });
+
+  it("supports clearing fields", () => {
+    const args = buildSetArgs({ clear: ["project", "priority", "due", "depends"] });
+    assert.deepEqual(args, ["project:", "priority:", "due:", "depends:"]);
+  });
+
+  it("validates inputs", () => {
+    assert.throws(() => buildSetArgs({ priority: "X" }), /priority must be one of/);
+    assert.throws(() => buildSetArgs({ due: "" }), /due must be a non-empty/);
+    assert.throws(() => buildSetArgs({ project: "" }), /project must be a non-empty/);
+    assert.throws(() => buildSetArgs({ clear: ["description"] }), /Cannot clear/);
+    assert.throws(() => buildSetArgs({ depends: ["not-a-uuid"] }), /full UUID/);
+    assert.throws(() => buildSetArgs({ remove_depends: "123" }), /full UUID/);
+  });
+
+  it("rejects UDAs by default and allows when configured", () => {
+    assert.throws(() => buildSetArgs({ udas: { foo: "bar" } }), /Custom UDAs are not defined/);
+    assert.deepEqual(buildSetArgs({ udas: { foo: "bar", n: 2, b: true, gone: null } }, { allowUdas: true }), [
+      "foo:bar", "n:2", "b:true", "gone:",
+    ]);
+  });
+
+  it("rejects bad UDA shapes/keys/values when enabled", () => {
+    assert.throws(() => buildSetArgs({ udas: [] }, { allowUdas: true }), /must be an object/);
+    assert.throws(() => buildSetArgs({ udas: { "bad key": "x" } }, { allowUdas: true }), /Invalid UDA key/);
+    assert.throws(() => buildSetArgs({ udas: { ok: { nested: true } } }, { allowUdas: true }), /string, number, boolean, or null/);
+    assert.throws(() => buildSetArgs({ udas: { ok: "" } }, { allowUdas: true }), /must not be empty/);
+  });
+
+  it("buildModifyArgs includes description, set args, add/remove tags", () => {
+    const args = buildModifyArgs({ description: "New", project: "p", add_tags: ["ready_for_review"], remove_tags: ["blocked"] });
+    assert.deepEqual(args, ["New", "project:p", "+ready-for-review", "-blocked"]);
+  });
+
+  it("buildModifyArgs rejects empty description but allows no-op args", () => {
+    assert.throws(() => buildModifyArgs({ description: "" }), /description must be a non-empty/);
+    assert.deepEqual(buildModifyArgs({}), []);
+  });
+});
+
+describe("parseListing", () => {
+  it("returns trimmed non-empty lines and filters noise", () => {
+    assert.deepEqual(parseListing("alpha\n\n beta \nNo projects\nA configuration override\n"), ["alpha", "beta"]);
+  });
+});
+
+describe("getInstallInstructions / generateSetupScript", () => {
+  it("returns platform-appropriate instructions", () => {
+    const out = getInstallInstructions({ syncMode: "local" });
+    assert.equal(out.syncMode, "local");
+    assert.ok(Array.isArray(out.instructions));
+    assert.ok(out.instructions.length > 0);
+    assert.ok(out.syncServer.some((s) => /taskchampion-sync-server/.test(s.command)));
+  });
+
+  it("remote mode omits local server install and includes note", () => {
+    const out = getInstallInstructions({ syncMode: "remote" });
+    assert.equal(out.syncServer.length, 1);
+    assert.match(out.syncServer[0].command, /No local server install needed/);
+  });
+
+  it("generateSetupScript renders local and remote sync configuration", () => {
+    const local = generateSetupScript({ syncMode: "local", syncPort: 10222, taskrcPath: "/tmp/taskrc" });
+    assert.match(local, /taskchampion-sync-server/);
+    assert.match(local, /127\.0\.0\.1:10222/);
+    assert.match(local, /sync\.server\.url=/);
+
+    const remote = generateSetupScript({ syncMode: "remote", syncServerUrl: "https://sync.example.com" });
+    assert.match(remote, /sync\.server\.url=https:\/\/sync\.example\.com/);
+    assert.match(remote, /__TASKCHAMPION_CLIENT_ID__/);
+  });
+
+  it("generateSetupScript rejects invalid sync mode or port", () => {
+    assert.throws(() => generateSetupScript({ syncMode: "bogus" }), /syncMode/);
+    assert.throws(() => generateSetupScript({ syncMode: "local", syncPort: 99999 }), /syncPort/);
+  });
+});
+
+describe("resolveConfig config/env parsing", () => {
+  it("parses writerHost/allowedActors/requireActor/globalMutationLock/allowUdas", () => {
+    const config = resolveConfig({
+      writerHost: "myhost",
+      allowedActors: "Alice, bob",
+      requireActor: true,
+      globalMutationLock: false,
+      allowUdas: true,
+      taskBin: "/bin/task",
+      taskrc: "/tmp/taskrc",
+    });
+    assert.equal(config.writerHost, "myhost");
+    assert.deepEqual(config.allowedActors, ["Alice", "bob"]);
+    assert.equal(config.requireActor, true);
+    assert.equal(config.globalMutationLock, false);
+    assert.equal(config.allowUdas, true);
   });
 });

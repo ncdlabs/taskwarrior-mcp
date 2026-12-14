@@ -614,6 +614,7 @@ describe("overview tool", () => {
 
 describe("doctor tool", () => {
     it("returns doctor summary when all checks pass", async () => {
+    fake.config.writerHost = (await import('node:os')).hostname();
     fake.setResponses([
       { match: "--version", stdout: "Task 3.5.0\n" },
       { match: "show", stdout: "sync.server.url                http://127.0.0.1:10222\nsync.server.client_id          11111111-1111-1111-1111-111111111111\nsync.encryption_secret         secret\n" },
@@ -768,12 +769,20 @@ describe("delete tool", () => {
 describe("denotate tool", () => {
   it("removes an annotation by exact text", async () => {
     fake.setResponses([
+      { match: "export", stdout: JSON.stringify({ uuid: UUID_A, status: "pending", annotations: [{ description: "[agent-1] note: old" }] }) + "\n", once: true },
       { match: "denotate", stdout: "Denotated.\n", once: true },
       { match: "export", stdout: JSON.stringify({ uuid: UUID_A, status: "pending", annotations: [] }) + "\n" },
     ]);
     const result = JSON.parse((await tool("denotate").execute({ uuid: UUID_A, actor: "agent-1", annotation: "[agent-1] note: old" }, ctx)).content);
     assert.equal(result.uuid, UUID_A);
     assert.ok(fake.getCalls().some((c) => c.some((a) => a.includes("denotate"))));
+  });
+
+  it("rejects ambiguous duplicate annotation text", async () => {
+    fake.setResponses([
+      { match: "export", stdout: JSON.stringify({ uuid: UUID_A, status: "pending", annotations: [{ description: "dup" }, { description: "dup" }] }) + "\n" },
+    ]);
+    await assert.rejects(() => tool("denotate").execute({ uuid: UUID_A, actor: "agent-1", annotation: "dup" }, ctx), /ambiguous/);
   });
 });
 
@@ -913,5 +922,105 @@ describe("sync behavior", () => {
       () => claimTool.execute({ uuid: UUID_A, actor: "opencode" }, ctx),
       /Local mutation applied but sync failed/,
     );
+  });
+});
+
+
+describe("add_dependency / remove_dependency tools", () => {
+  it("adds a dependency with UUID validation", async () => {
+    fake.setResponses([
+      { match: "modify", stdout: "Modified.\n" },
+      { match: "export", stdout: JSON.stringify({ uuid: UUID_A, status: "pending", depends: [UUID_B] }) + "\n" },
+    ]);
+    const result = JSON.parse((await tool("add_dependency").execute({ uuid: UUID_A, dependsOn: UUID_B }, ctx)).content);
+    assert.deepEqual(result.depends, [UUID_B]);
+    assert.ok(fake.getCalls().some((c) => c.includes(`depends:${UUID_B}`)));
+  });
+
+  it("rejects invalid dependency UUID", async () => {
+    await assert.rejects(() => tool("add_dependency").execute({ uuid: UUID_A, dependsOn: "123" }, ctx), /full UUID/);
+    await assert.rejects(() => tool("remove_dependency").execute({ uuid: UUID_A, dependsOn: "bad" }, ctx), /full UUID/);
+  });
+
+  it("removes a dependency", async () => {
+    fake.setResponses([
+      { match: "modify", stdout: "Modified.\n" },
+      { match: "export", stdout: JSON.stringify({ uuid: UUID_A, status: "pending", depends: [] }) + "\n" },
+    ]);
+    await tool("remove_dependency").execute({ uuid: UUID_A, dependsOn: UUID_B }, ctx);
+    assert.ok(fake.getCalls().some((c) => c.includes(`depends:-${UUID_B}`)));
+  });
+});
+
+describe("next/waiting/projects/tags/count tools", () => {
+  it("next returns actionable tasks sorted and limited", async () => {
+    const tasks = [
+      { uuid: UUID_A, status: "pending", urgency: 1, tags: [] },
+      { uuid: UUID_B, status: "pending", urgency: 9, tags: [] },
+      { uuid: "33333333-3333-4333-8333-333333333333", status: "pending", tags: ["noauto"] },
+    ];
+    fake.setResponses([{ match: "export", stdout: tasks.map((t) => JSON.stringify(t)).join("\n") + "\n" }]);
+    const result = JSON.parse((await tool("next").execute({ limit: 10 }, ctx)).content);
+    assert.deepEqual(result.tasks.map((t) => t.uuid), [UUID_B, UUID_A]);
+    assert.equal(result.total_matching, 2);
+  });
+
+  it("waiting returns waiting tasks", async () => {
+    fake.setResponses([{ match: "export", stdout: JSON.stringify({ uuid: UUID_A, status: "waiting", wait: "2030-01-01" }) + "\n" }]);
+    const result = JSON.parse((await tool("waiting").execute({ project: "p" }, ctx)).content);
+    assert.equal(result.count, 1);
+    assert.ok(fake.getCalls().some((c) => c.includes("status:waiting") && c.includes("project:p")));
+  });
+
+  it("projects and tags parse listings", async () => {
+    fake.setResponses([{ match: "projects", stdout: "alpha\n\nbeta\n" }]);
+    assert.deepEqual(JSON.parse((await tool("projects").execute({}, ctx)).content).projects, ["alpha", "beta"]);
+    fake.setResponses([{ match: "tags", stdout: "bug\nfeature\n" }]);
+    assert.deepEqual(JSON.parse((await tool("tags").execute({}, ctx)).content).tags, ["bug", "feature"]);
+  });
+
+  it("count uses direct count when no client-side filters are needed", async () => {
+    fake.setResponses([{ match: "count", stdout: "42\n" }]);
+    const result = JSON.parse((await tool("count").execute({ status: "pending", project: "p" }, ctx)).content);
+    assert.deepEqual(result, { count: 42, filtered: false });
+  });
+
+  it("count falls back to filtered export when tag/search filters are present", async () => {
+    const tasks = [
+      { uuid: UUID_A, status: "pending", description: "Fix bug", tags: ["bug"] },
+      { uuid: UUID_B, status: "pending", description: "Docs", tags: ["docs"] },
+    ];
+    fake.setResponses([{ match: "export", stdout: tasks.map((t) => JSON.stringify(t)).join("\n") + "\n" }]);
+    const result = JSON.parse((await tool("count").execute({ status: "pending", tags: ["bug"], search: "fix" }, ctx)).content);
+    assert.deepEqual(result, { count: 1, filtered: true });
+  });
+});
+
+describe("overview tool project filter", () => {
+  it("passes project filter to export and count", async () => {
+    fake.setResponses([
+      { match: "projects", stdout: "p\n" },
+      { match: "tags", stdout: "t\n" },
+      { match: "count", stdout: "1\n" },
+      { match: "export", stdout: JSON.stringify({ uuid: UUID_A, status: "pending", tags: [] }) + "\n" },
+    ]);
+    const result = JSON.parse((await tool("overview").execute({ project: "p" }, ctx)).content);
+    assert.equal(result.pending, 1);
+    assert.ok(fake.getCalls().some((c) => c.includes("count") && c.includes("project:p")));
+    assert.ok(fake.getCalls().some((c) => Array.isArray(c) && c.includes("project:p") && c.includes("status:pending")));
+  });
+});
+
+describe("modify tool clear and tag updates", () => {
+  it("clears a field and adds/removes tags", async () => {
+    fake.setResponses([
+      { match: "modify", stdout: "Modified.\n" },
+      { match: "export", stdout: JSON.stringify({ uuid: UUID_A, status: "pending", project: null }) + "\n" },
+    ]);
+    await tool("modify").execute({ uuid: UUID_A, clear: ["project"], add_tags: ["x"], remove_tags: ["y"] }, ctx);
+    const modify = fake.getCalls().find((c) => c[1] === "modify");
+    assert.ok(modify.includes("project:"));
+    assert.ok(modify.includes("+x"));
+    assert.ok(modify.includes("-y"));
   });
 });

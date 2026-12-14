@@ -18,6 +18,7 @@
 
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import { hostname as osHostname } from "node:os";
 
 export const DEFAULT_TASK_BIN = "/opt/homebrew/bin/task";
 export const UUID_RE =
@@ -50,6 +51,10 @@ export function resolveConfig(options = {}) {
   const taskrc = options.taskrc ?? process.env.TASKRC ?? undefined;
   const autoSync = options.autoSync ?? (process.env.TASK_AUTO_SYNC !== "0");
   const allowUdas = options.allowUdas ?? (process.env.TASK_ALLOW_UDAS === "1");
+  const writerHost = options.writerHost ?? process.env.TASK_WRITER_HOST ?? undefined;
+  const allowedActorsRaw = options.allowedActors ?? process.env.TASK_ALLOWED_ACTORS ?? undefined;
+  const requireActor = options.requireActor ?? (process.env.TASK_REQUIRE_ACTOR === "1");
+  const globalMutationLock = options.globalMutationLock ?? (process.env.TASK_GLOBAL_MUTATION_LOCK !== "0");
   if (typeof bin !== "string" || !bin.trim()) {
     throw new Error("Invalid Taskwarrior MCP configuration: TASK_BIN must be a non-empty path");
   }
@@ -62,7 +67,22 @@ export function resolveConfig(options = {}) {
   if (typeof allowUdas !== "boolean") {
     throw new Error("Invalid Taskwarrior MCP configuration: allowUdas must be a boolean");
   }
-  return { bin, taskrc, autoSync, allowUdas };
+  if (writerHost !== undefined && (typeof writerHost !== "string" || !writerHost.trim())) {
+    throw new Error("Invalid Taskwarrior MCP configuration: TASK_WRITER_HOST must be a non-empty hostname");
+  }
+  if (allowedActorsRaw !== undefined && typeof allowedActorsRaw !== "string") {
+    throw new Error("Invalid Taskwarrior MCP configuration: TASK_ALLOWED_ACTORS must be a comma-separated string");
+  }
+  if (typeof requireActor !== "boolean") {
+    throw new Error("Invalid Taskwarrior MCP configuration: requireActor must be a boolean");
+  }
+  if (typeof globalMutationLock !== "boolean") {
+    throw new Error("Invalid Taskwarrior MCP configuration: globalMutationLock must be a boolean");
+  }
+  const allowedActors = typeof allowedActorsRaw === "string"
+    ? allowedActorsRaw.split(",").map((s) => s.trim()).filter(Boolean)
+    : [];
+  return { bin, taskrc, autoSync, allowUdas, writerHost, allowedActors, requireActor, globalMutationLock };
 }
 
 function taskEnv(config) {
@@ -155,8 +175,40 @@ export function assertUuid(uuid) {
 }
 
 export function assertActor(actor) {
-  if (typeof actor !== "string" || actor.length < 1 || actor.length > 80) {
+  if (typeof actor !== "string" || actor.trim().length < 1 || actor.length > 80) {
     throw new Error("actor must be a non-empty string (max 80 chars)");
+  }
+}
+
+export function assertWriterHost(config = {}) {
+  const expected = config.writerHost ?? process.env.TASK_WRITER_HOST;
+  if (!expected) return;
+  const actual = config.hostname ?? osHostname();
+  if (!actual) return;
+  if (String(actual).toLowerCase() !== String(expected).toLowerCase()) {
+    throw new Error(`This command must run on the designated writer host (${expected}); current host is ${actual}. Set TASK_WRITER_HOST to override.`);
+  }
+}
+
+export function assertAllowedActor(actor, config = {}) {
+  const requireActor = config.requireActor ?? (process.env.TASK_REQUIRE_ACTOR === "1");
+  const raw = config.allowedActors ?? process.env.TASK_ALLOWED_ACTORS;
+  const allowed = Array.isArray(raw)
+    ? raw.map((s) => String(s).trim()).filter(Boolean)
+    : (typeof raw === "string" ? raw.split(",").map((s) => s.trim()).filter(Boolean) : []);
+  if (actor === undefined || actor === null || (typeof actor === "string" && actor.trim() === "")) {
+    if (requireActor) throw new Error("actor is required (TASK_REQUIRE_ACTOR=1)");
+    if (actor === undefined || actor === null) return;
+    throw new Error("actor must be a non-empty string (max 80 chars)");
+  }
+  assertActor(actor);
+  const normalized = String(actor).trim().toLowerCase();
+  if (requireActor && normalized === "agent") {
+    throw new Error("An explicit actor is required by configuration (TASK_REQUIRE_ACTOR=1 / requireActor)");
+  }
+  if (allowed.length === 0) return;
+  if (!allowed.some((a) => a.toLowerCase() === normalized)) {
+    throw new Error(`Actor ${JSON.stringify(String(actor))} is not in TASK_ALLOWED_ACTORS`);
   }
 }
 
@@ -240,7 +292,10 @@ function compareTwTimestamp(value, bound, direction) {
 
 /** Apply structured client-side filters that are awkward/unsafe as raw CLI filters. */
 export function applyTaskFilters(tasks, input = {}) {
-  let out = applyTagFilter(tasks, input.tags ?? [], input.exclude_tags ?? []);
+  let out = Array.isArray(tasks) ? tasks : [];
+  if (input.status && input.status !== "all") out = out.filter((t) => t.status === input.status);
+  out = applyTagFilter(out, input.tags ?? [], input.exclude_tags ?? []);
+  if (input.project) out = out.filter((t) => t.project === input.project);
   if (input.search) {
     const needle = String(input.search).toLowerCase();
     out = out.filter((t) => String(t.description ?? "").toLowerCase().includes(needle) ||
@@ -286,12 +341,17 @@ export function sortTasks(tasks, sortBy = "urgency", descending) {
   });
 }
 
+function isFutureTimestamp(value, now = new Date()) {
+  const d = parseTwTimestamp(value);
+  return !!d && d.getTime() > now.getTime();
+}
+
 export function isActionableTask(task, now = new Date()) {
-  const nowTs = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
   if (task.status !== "pending") return false;
   if (task.start) return false;
-  if (task.scheduled && task.scheduled > nowTs) return false;
-  if (task.wait && task.wait > nowTs) return false;
+  if (Array.isArray(task.depends) && task.depends.length > 0) return false;
+  if (task.scheduled && isFutureTimestamp(task.scheduled, now)) return false;
+  if (task.wait && isFutureTimestamp(task.wait, now)) return false;
   const blocked = ["noauto", "drain-failed", "drain-claimed", "blocked", "ready-for-review", "review", "approved"];
   return !blocked.some((tag) => hasTag(task, tag));
 }
@@ -695,10 +755,30 @@ export async function doctor(config, options = {}) {
     issues.push("No sync.encryption_secret configured in taskrc");
   }
 
+  const host = osHostname();
+  const writerHost = config.writerHost;
+  if (writerHost && writerHost !== host) {
+    issues.push(`Writer-host guard mismatch: configured ${writerHost}, actual ${host}`);
+  }
+
+  const safety = {
+    writer_host: writerHost ?? null,
+    actual_host: host,
+    writer_host_enforced: !!writerHost,
+    actor_allowlist: Array.isArray(config.allowedActors) ? config.allowedActors : [],
+    require_actor: config.requireActor === true,
+    global_mutation_lock: config.globalMutationLock !== false,
+  };
+
+  if (!writerHost) {
+    issues.push("Writer-host guard not configured (TASK_WRITER_HOST) — set it on the designated writer host for production");
+  }
+
   return {
     task_binary: binary,
     taskchampion_sync: syncCheck,
     sync_config: syncConfig,
+    safety,
     platform: install.platform,
     arch: install.arch,
     sync_mode: install.syncMode,
@@ -743,13 +823,17 @@ export function generateSetupScript(options = {}) {
   if (!["none", "local", "remote"].includes(syncMode)) {
     throw new Error("syncMode must be one of: none, local, remote");
   }
+  const portNum = Number(syncPort);
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    throw new Error("syncPort must be an integer between 1 and 65535");
+  }
 
   const install = getInstallInstructions({ syncMode });
-  const localUrl = `http://${listenHost}:${Number(syncPort) || 10222}`;
+  const localUrl = `http://${listenHost}:${portNum}`;
   const effectiveUrl = syncMode === "local" ? localUrl : (syncServerUrl || "__TASKCHAMPION_SYNC_URL__");
   const lines = [
     "#!/usr/bin/env bash",
-    "# Generated by taskwarrior-mcp — Taskwarrior/TaskChampion setup",
+    "# Generated by taskwarrior-mcp — Taskwarrior/TaskChampion (taskchampion) setup",
     `# Platform: ${install.platform} (${install.arch})`,
     `# Sync mode: ${syncMode}`,
     `# Date: ${new Date().toISOString()}`,
@@ -865,17 +949,41 @@ export function generateSetupScript(options = {}) {
   return lines.join("\n");
 }
 
+async function acquireDirLock(lockPath, label) {
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+  try { await fs.mkdir(lockPath); } catch { throw new Error(`${label} busy; inspect ${lockPath} before retrying`); }
+  try {
+    await fs.writeFile(path.join(lockPath, 'pid'), String(process.pid));
+  } catch (error) {
+    await fs.rm(lockPath, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+  return async () => { await fs.rm(lockPath, { recursive: true, force: true }); };
+}
+
 /** Serialize cooperating processes on this host; no distributed-lock guarantee. */
 export async function withTaskLock(config, id, operation) {
-  const fs = await import('node:fs/promises');
   const path = await import('node:path');
   const os = await import('node:os');
   const root = config.lockRoot ?? path.join(os.homedir(), '.task-drain', 'locks');
   const lock = path.join(root, id);
-  await fs.mkdir(root, { recursive: true });
-  try { await fs.mkdir(lock); } catch { throw new Error(`Task operation busy; inspect ${lock} before retrying`); }
+  const release = await acquireDirLock(lock, 'Task operation');
   try {
-    await fs.writeFile(path.join(lock, 'pid'), String(process.pid));
     return await operation();
-  } finally { await fs.rm(lock, { recursive: true, force: true }); }
+  } finally { await release(); }
+}
+
+/** Serialize all MCP mutations on this host to reduce local race windows. */
+export async function withMutationLock(config, operation) {
+  if (config.globalMutationLock === false) return await operation();
+  const path = await import('node:path');
+  const os = await import('node:os');
+  const root = config.lockRoot ?? path.join(os.homedir(), '.task-drain', 'locks');
+  const lock = path.join(root, '_mcp-mutation');
+  const release = await acquireDirLock(lock, 'Task mutation lock');
+  try {
+    return await operation();
+  } finally { await release(); }
 }
