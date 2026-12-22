@@ -21,8 +21,8 @@ test('real shared handlers complete full review lifecycle and dependencies',asyn
   assert.equal((await call('complete',{uuid:a.uuid,actor:'test'})).status,'completed');
   const b=await call('add',{description:'Dependency blocker',tags:['noauto']});ids.push(b.uuid);
   const c=await call('add',{description:'Dependency dependent',tags:['noauto']});ids.push(c.uuid);
-  await call('add_dependency',{uuid:c.uuid,depends_on:b.uuid});
-  assert.ok((await call('blocked_tasks')).tasks.some(t=>t.uuid===c.uuid));
+  await call('modify',{uuid:c.uuid,depends:[b.uuid]});
+  assert.ok((await call('list',{view:'blocked'})).tasks.some(t=>t.uuid===c.uuid));
  } finally {for(const id of ids) await runTask(config,['rc.confirmation=off',id,'delete']);await maybeSync();}
 });
 test('MCP stdio lists tools, mutates and reads a scratch task',async()=>{
@@ -31,7 +31,7 @@ test('MCP stdio lists tools, mutates and reads a scratch task',async()=>{
  let id;
  try {
   await client.connect(transport);
-  assert.equal((await client.listTools()).tools.length,30);
+  assert.equal((await client.listTools()).tools.length,20);
   const added=await client.callTool({name:'task_add',arguments:{description:'MCP integration task',tags:['noauto']}});
   id=JSON.parse(added.content[0].text).uuid;assert.ok(id);
   const got=await client.callTool({name:'task_get',arguments:{uuid:id}});

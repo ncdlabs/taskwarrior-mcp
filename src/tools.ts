@@ -1,7 +1,7 @@
 /**
  * tools.ts: shared Taskwarrior tool definitions.
  *
- * createTools(config) returns the 30 task lifecycle tool descriptors.
+ * createTools(config) returns the 20 task lifecycle tool descriptors.
  * The MCP server adapter (mcp-server.ts) consumes these tool definitions.
  */
 
@@ -33,7 +33,6 @@ import {
   buildSetArgs,
   claimGuard,
   completeGuard,
-  countTasks,
   doctor,
   exportTasks,
   formatAnnotation,
@@ -156,15 +155,6 @@ const TASK_LIST_RESULT_SCHEMA = {
   required: ["tasks", "count", "total_matching"],
   additionalProperties: false,
 } as const;
-const STRING_LIST_RESULT = (key: string) => ({
-  type: "object",
-  properties: { [key]: { type: "array", items: { type: "string" } } },
-  required: [key],
-  additionalProperties: false,
-});
-
-/** MCP annotations + output schemas, keyed by tool name. Read tools are
- * read-only for task data; auto-sync may still refresh the local replica. */
 const TOOL_META: Record<string, { title: string; annotations: Omit<ToolAnnotations, "title">; output: Record<string, any> }> = {
   sync: { title: "Sync Task Pool", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: { type: "object", properties: { ok: { type: "boolean" }, output: { type: "string" } }, required: ["ok", "output"], additionalProperties: false } },
   add: { title: "Create Task", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }, output: TASK_SCHEMA },
@@ -172,8 +162,6 @@ const TOOL_META: Record<string, { title: string; annotations: Omit<ToolAnnotatio
   get: { title: "Get Task", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: TASK_RESULT_SCHEMA },
   modify: { title: "Modify Task", annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }, output: TASK_SCHEMA },
   annotate: { title: "Annotate Task", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }, output: TASK_SCHEMA },
-  add_dependency: { title: "Add Task Dependency", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: TASK_SCHEMA },
-  remove_dependency: { title: "Remove Task Dependency", annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }, output: TASK_SCHEMA },
   claim: { title: "Claim Task", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }, output: TASK_SCHEMA },
   release: { title: "Release Task", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }, output: TASK_SCHEMA },
   start: { title: "Start Task", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }, output: TASK_SCHEMA },
@@ -183,19 +171,11 @@ const TOOL_META: Record<string, { title: string; annotations: Omit<ToolAnnotatio
   complete: { title: "Complete Task", annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }, output: TASK_SCHEMA },
   delete: { title: "Delete Task", annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }, output: { type: "object", properties: { uuid: { type: "string" }, status: { type: "string" }, already_deleted: { type: "boolean" } }, required: ["uuid", "status"], additionalProperties: false } },
   denotate: { title: "Remove Task Annotation", annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }, output: TASK_SCHEMA },
-  agent_queue: { title: "My Claimed Tasks", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: TASK_LIST_RESULT_SCHEMA },
-  review_queue: { title: "Review Queue", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: TASK_LIST_RESULT_SCHEMA },
-  next: { title: "Next Actionable Tasks", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: TASK_LIST_RESULT_SCHEMA },
-  blocked_tasks: { title: "Blocked Tasks", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: TASK_LIST_RESULT_SCHEMA },
-  waiting: { title: "Waiting Tasks", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: TASK_LIST_RESULT_SCHEMA },
-  projects: { title: "List Projects", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: STRING_LIST_RESULT("projects") },
-  tags: { title: "List Tags", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: STRING_LIST_RESULT("tags") },
-  count: { title: "Count Tasks", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: { type: "object", properties: { count: { type: "integer" }, filtered: { type: "boolean", description: "True when client-side filtering was applied." } }, required: ["count", "filtered"], additionalProperties: false } },
   record_decision: { title: "Record Decision", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }, output: TASK_SCHEMA },
-  overview: { title: "Board Overview", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: { type: "object", properties: { project: { type: ["string", "null"] }, pending: { type: "integer" }, blocked: { type: "integer" }, ready_for_review: { type: "integer" }, claimed: { type: "integer" }, projects: { type: "array", items: { type: "string" } }, tags: { type: "array", items: { type: "string" } } }, required: ["project", "pending", "blocked", "ready_for_review", "claimed", "projects", "tags"], additionalProperties: false } },
   doctor: { title: "Diagnose Taskwarrior Setup", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: { type: "object", description: "Binary, sync config/connectivity, safety guards, issues, and install instructions.", additionalProperties: true } },
   setup: { title: "Generate Setup Script", annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }, output: { type: "object", properties: { script: { type: "string" }, filename: { type: "string" }, ok: { type: "boolean" }, path: { type: "string" }, message: { type: "string" } }, additionalProperties: false } },
   auto: { title: "Auto Claim Next Task", annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }, output: { type: "object", properties: { task: { anyOf: [TASK_SCHEMA, { type: "null" }] }, action: { type: "string", enum: ["created_and_started", "claimed_and_started", "started", "none_found"] }, message: { type: "string" } }, required: ["task", "action"], additionalProperties: false } },
+  summarize: { title: "Summarize Tasks", annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true }, output: { type: "object", properties: { project: { type: ["string", "null"] }, matching_count: { type: "integer" }, count_filters: { type: "object", additionalProperties: true }, pending: { type: "integer" }, blocked: { type: "integer" }, ready_for_review: { type: "integer" }, claimed: { type: "integer" }, started: { type: "integer" }, projects: { type: "array", items: { type: "string" } }, tags: { type: "array", items: { type: "string" } } }, required: ["project", "matching_count", "count_filters", "pending", "blocked", "ready_for_review", "claimed", "started", "projects", "tags"], additionalProperties: false } }
 };
 
 export function createTools(config: TaskConfig): ToolDef[] {
@@ -283,12 +263,12 @@ export function createTools(config: TaskConfig): ToolDef[] {
         input: objectSchema(
           {
             description: { type: "string", description: "Task title." },
-            project: { type: "string", description: "Exact Taskwarrior project name (dot hierarchy allowed, e.g. app.backend)." },
+            project: { type: "string", description: "Exact Taskwarrior project name; dot-separated hierarchy is allowed." },
             priority: PRIORITY_SCHEMA,
             due: { type: "string", description: 'Due date, e.g. "tomorrow", "2026-10-15".' },
-            scheduled: { type: "string", description: "Scheduled date/time in Taskwarrior syntax, e.g. tomorrow or 2026-10-15; future-scheduled tasks leave the actionable queue." },
-            wait: { type: "string", description: "Wait date/time in Taskwarrior syntax; task stays hidden from actionable queues until then." },
-            until: { type: "string", description: "Expiry date/time in Taskwarrior syntax; Taskwarrior deletes the task after it passes." },
+            scheduled: { type: "string", description: "Taskwarrior scheduled date/time; future dates defer action." },
+            wait: { type: "string", description: "Taskwarrior wait date/time; the task stays hidden until due." },
+            until: { type: "string", description: "Taskwarrior expiry date/time." },
             recur: { type: "string", description: 'Recurrence, e.g. "weekly".' },
             tags: TAG_LIST_SCHEMA,
             depends: {
@@ -346,10 +326,12 @@ export function createTools(config: TaskConfig): ToolDef[] {
       tools.push({
         name: "list",
         description:
-          "List tasks from the configured TASKRC pool, returning {tasks, count, total_matching, offset, limit} with full task records. Use for filtered search/enumeration; use task_get for one known UUID, task_count for only a number, and queue tools for lifecycle subsets. Filters combine: status (default pending), exact project or project_prefix, all-tags/exclude_tags, case-insensitive search, priority, due bounds/overdue; sort defaults urgency descending, limit defaults 50 (1\u2013500), offset defaults 0. Read-only for task data, but auto-sync may refresh the local replica first; no per-call auth or rate limit.",
+          "List Taskwarrior records with structured filters or choose a focused queue view: tasks, actionable, claimed_by_actor, review, blocked, or waiting. Use actionable to preview the same eligibility rules as task_auto without claiming work, and claimed_by_actor requires the actor name. Filters support status, project, tags, search, priority, due dates, sorting, and pagination. Use task_modify for changes and task_summarize for counts and project/tag metadata. Read-only for task data; auto-sync may refresh the local replica.",
         input: objectSchema({
+          view: { type: "string", enum: ["tasks", "actionable", "claimed_by_actor", "review", "blocked", "waiting"], default: "tasks", description: "Focused queue view. Queue views preserve the former specialized queue selection rules." },
+          actor: { ...ACTOR_SCHEMA, description: "Required for claimed_by_actor view; return tasks claimed by this actor." },
           status: STATUS_SCHEMA,
-          project: { type: "string", description: "Exact Taskwarrior project name (dot hierarchy allowed, e.g. app.backend)." },
+          project: { type: "string", description: "Exact Taskwarrior project name; dot-separated hierarchy is allowed." },
           project_prefix: { type: "string", description: "Match projects starting with this prefix (client-side)." },
           tags: { ...TAG_LIST_SCHEMA, description: "Only tasks carrying all these tags." },
           exclude_tags: {
@@ -362,17 +344,22 @@ export function createTools(config: TaskConfig): ToolDef[] {
           due_before: { type: "string", description: "Only tasks due on/before this timestamp/date." },
           due_after: { type: "string", description: "Only tasks due on/after this timestamp/date." },
           overdue: { type: "boolean", description: "Only pending tasks whose due date is in the past." },
-          sort: { type: "string", enum: ["urgency", "due", "entry", "modified", "start", "project", "description", "priority"], default: "urgency", description: "Sort field (default urgency)." },
-          descending: { type: "boolean", description: "Sort direction (default depends on sort field)." },
-          offset: { type: "integer", minimum: 0, description: "Result offset for pagination (default 0)." },
+          sort: { type: "string", enum: ["urgency", "due", "entry", "modified", "start", "project", "description", "priority"], description: "Optional sort override. Defaults to urgency for tasks/actionable, wait date for waiting, and source order for other queue views." },
+          descending: { type: "boolean", description: "Sort direction when sort is provided (default depends on sort field)." },
+          offset: { type: "number", description: "Result offset for pagination (default 0)." },
           limit: {
-            type: "integer", minimum: 1, maximum: 500,
+            type: "number",
             description: "Max tasks returned (default 50, max 500).",
           },
         }),
         execute: async (input: any, context: any) => {
           await maybeSyncBefore(context);
-          const status = input.status ?? "pending";
+          const view = input.view ?? "tasks";
+          if (view === "claimed_by_actor" && (!input.actor || !input.actor.trim())) {
+            throw new Error("actor is required for the claimed_by_actor view");
+          }
+          if (view === "claimed_by_actor") assertAllowedActor(input.actor, config);
+          const status = view === "waiting" ? "waiting" : view === "tasks" ? (input.status ?? "pending") : "pending";
           const filterArgs: string[] = [];
           const statusFilter: Record<string, string> = {
             pending: "status:pending",
@@ -388,15 +375,25 @@ export function createTools(config: TaskConfig): ToolDef[] {
           }
           filterArgs.push(filter);
           if (input.project) filterArgs.push(`project:${input.project}`);
-          const limit = Math.min(Math.max(input.limit ?? 50, 1), 500);
-          const offset = Math.max(input.offset ?? 0, 0);
           let tasks = (await exportTasks(config, filterArgs, {
             signal: context.signal,
           })) as Task[];
-          tasks = applyTaskFilters(tasks, input);
-          tasks = sortTasks(tasks, input.sort ?? "urgency", input.descending);
+          if (view === "actionable") tasks = tasks.filter((t) => isActionableTask(t));
+          if (view === "claimed_by_actor") {
+            tasks = tasks.filter((t) => !hasTag(t, "ready-for-review") && !hasTag(t, "review") && !hasTag(t, "approved") && hasTag(t, "claimed") && lastClaimActor(t) === input.actor);
+          }
+          if (view === "review") tasks = applyTagFilter(tasks, ["ready-for-review"]);
+          if (view === "blocked") tasks = tasks.filter((t) => hasTag(t, "blocked") || (Array.isArray(t.depends) && t.depends.length > 0));
+          tasks = applyTaskFilters(tasks, view === "tasks" ? input : { ...input, status: undefined });
+          if (input.sort) tasks = sortTasks(tasks, input.sort, input.descending);
+          else if (view === "actionable") tasks = sortTasks(tasks, "urgency", true);
+          else if (view === "waiting") tasks = sortTasks(tasks, "wait", false);
+          else if (view === "tasks") tasks = sortTasks(tasks, "urgency", undefined);
+          const defaultLimit = view === "actionable" ? 20 : 50;
+          const limit = Math.min(Math.max(input.limit ?? defaultLimit, 1), 500);
+          const offset = Math.max(input.offset ?? 0, 0);
           const sliced = tasks.slice(offset, offset + limit);
-          return text({ tasks: sliced, count: sliced.length, total_matching: tasks.length, offset, limit });
+          return text({ view, tasks: sliced, count: sliced.length, total_matching: tasks.length, offset, limit });
         },
       });
 
@@ -411,18 +408,18 @@ export function createTools(config: TaskConfig): ToolDef[] {
       tools.push({
         name: "modify",
         description:
-          "Modify one task by full UUID and return the updated full task. Use for field edits; use lifecycle tools (claim/start/submit/approve/complete/delete) for state transitions and task_annotate for notes alone. At least one change is required: description/project/priority/dates/recur, add_tags/remove_tags, depends/remove_depends UUIDs, clear fields, udas (only with TASK_ALLOW_UDAS=1; null clears), or an audit note with actor. Mutating, potentially destructive when clearing/removing values, and auto-synced; unknown UUIDs and empty changes error. Actor is an audit label, not authentication.",
+          "Modify a task by UUID, including description, project, priority, dates, tags, dependency links, field clearing, and an optional audit note. Add dependencies with depends and remove them with remove_depends; both accept arrays of full UUIDs. Use task_get first when the current value matters, and task_annotate for standalone structured audit entries. Mutating and auto-synced; changes can affect whether work is blocked or actionable. Optional actor labels are checked against the configured allowlist.",
         input: objectSchema(
           {
             uuid: UUID_SCHEMA,
-            description: { type: "string", description: "Task title/description text." },
-            project: { type: "string", description: "Exact Taskwarrior project name (dot hierarchy allowed, e.g. app.backend)." },
+            description: { type: "string", description: "Task title or replacement description." },
+            project: { type: "string", description: "Exact Taskwarrior project name; dot-separated hierarchy is allowed." },
             priority: PRIORITY_SCHEMA,
-            due: { type: "string", description: "Due date/time in Taskwarrior syntax, e.g. tomorrow or 2026-10-15." },
-            scheduled: { type: "string", description: "Scheduled date/time in Taskwarrior syntax, e.g. tomorrow or 2026-10-15; future-scheduled tasks leave the actionable queue." },
-            wait: { type: "string", description: "Wait date/time in Taskwarrior syntax; task stays hidden from actionable queues until then." },
-            until: { type: "string", description: "Expiry date/time in Taskwarrior syntax; Taskwarrior deletes the task after it passes." },
-            recur: { type: "string", description: "Recurrence period in Taskwarrior syntax, e.g. weekly or monthly; requires a due date to generate instances." },
+            due: { type: "string", description: "Taskwarrior due date/time." },
+            scheduled: { type: "string", description: "Taskwarrior scheduled date/time; future dates defer action." },
+            wait: { type: "string", description: "Taskwarrior wait date/time; the task stays hidden until due." },
+            until: { type: "string", description: "Taskwarrior expiry date/time." },
+            recur: { type: "string", description: "Taskwarrior recurrence expression, for example weekly." },
             add_tags: TAG_LIST_SCHEMA,
             remove_tags: TAG_LIST_SCHEMA,
             depends: { type: "array", items: UUID_SCHEMA, description: "Dependency UUIDs to add." },
@@ -480,8 +477,8 @@ export function createTools(config: TaskConfig): ToolDef[] {
           {
             uuid: UUID_SCHEMA,
             actor: ACTOR_SCHEMA,
-            action: { type: "string", description: "Short annotation category, e.g. progress, blocker, evidence, or handoff." },
-            detail: { type: "string", description: "Free-text annotation substance recorded after '[actor] action:'." },
+            action: { type: "string", description: "Short audit action label." },
+            detail: { type: "string", description: "Human-readable detail recorded in the annotation." },
           },
           ["uuid", "actor", "action", "detail"],
         ),
@@ -496,50 +493,6 @@ export function createTools(config: TaskConfig): ToolDef[] {
                   "annotate",
                   formatAnnotation(input.actor, input.action, input.detail),
                 ],
-                { signal: context.signal },
-              );
-              return await getTask(config, input.uuid, {
-                signal: context.signal,
-              });
-            }, context),
-          ),
-      });
-
-      tools.push({
-        name: "add_dependency",
-        description: "Mark one task blocked by another by adding a depends UUID, returning the updated blocked task. Use when work cannot proceed until the blocker finishes; use task_remove_dependency to undo and task_blocked_tasks to inspect blocked work. Required uuid is the blocked task; exactly one of depends_on (preferred) or legacy dependsOn is the blocking task, both full UUIDs. Mutating and idempotent for the same pair, with auto-sync; it can remove the task from actionable queues, and invalid/unknown UUIDs error. No actor, per-call auth, or rate limit.",
-        input: objectSchema({ uuid: { ...UUID_SCHEMA, description: "Full UUID of the task that is blocked." }, depends_on: { ...UUID_SCHEMA, description: "Full UUID of the blocking task. Required unless legacy dependsOn is used." }, dependsOn: { ...UUID_SCHEMA, description: "Legacy alias for depends_on; pass only one of the two." } }, ["uuid"]),
-        execute: async (input: any, context: any) =>
-          text(
-            await mutate(async () => {
-              const dep = input.depends_on ?? input.dependsOn;
-              assertUuid(input.uuid);
-              assertUuid(dep);
-              await runTask(
-                config,
-                [input.uuid, "modify", `depends:${dep}`],
-                { signal: context.signal },
-              );
-              return await getTask(config, input.uuid, {
-                signal: context.signal,
-              });
-            }, context),
-          ),
-      });
-
-      tools.push({
-        name: "remove_dependency",
-        description: "Remove one blocking dependency from a task, returning the updated task. Use when the blocker no longer applies; use task_add_dependency to add one and task_get to verify current depends first. Required uuid is the blocked task; exactly one of depends_on (preferred) or legacy dependsOn is the blocker to remove, both full UUIDs. Mutating and idempotent if that dependency is already absent, with auto-sync; the task may become actionable again, but no status or annotation changes. Invalid/unknown UUIDs error; no actor, per-call auth, or rate limit.",
-        input: objectSchema({ uuid: { ...UUID_SCHEMA, description: "Full UUID of the task that is blocked." }, depends_on: { ...UUID_SCHEMA, description: "Full UUID of the blocking task. Required unless legacy dependsOn is used." }, dependsOn: { ...UUID_SCHEMA, description: "Legacy alias for depends_on; pass only one of the two." } }, ["uuid"]),
-        execute: async (input: any, context: any) =>
-          text(
-            await mutate(async () => {
-              const dep = input.depends_on ?? input.dependsOn;
-              assertUuid(input.uuid);
-              assertUuid(dep);
-              await runTask(
-                config,
-                [input.uuid, "modify", `depends:-${dep}`],
                 { signal: context.signal },
               );
               return await getTask(config, input.uuid, {
@@ -602,7 +555,7 @@ export function createTools(config: TaskConfig): ToolDef[] {
           {
             uuid: UUID_SCHEMA,
             actor: ACTOR_SCHEMA,
-            reason: { type: "string", description: "Reason recorded in the audit annotation." },
+            reason: { type: "string", description: "Reason recorded for releasing the task." },
           },
           ["uuid", "actor"],
         ),
@@ -645,7 +598,7 @@ export function createTools(config: TaskConfig): ToolDef[] {
           {
             uuid: UUID_SCHEMA,
             actor: ACTOR_SCHEMA,
-            force: { type: "boolean", description: "Bypass the lifecycle guard for this transition; use only deliberately, as the bypass is annotated where the tool records one." },
+            force: { type: "boolean", description: "Explicitly bypass eligible lifecycle guards." },
             overrideDrainClaim: { type: "boolean", description: "Explicit administrative override of an active drain-claimed task. Requires overrideReason." },
             overrideReason: { type: "string", description: "Auditable reason recorded when overriding a drain claim." },
           },
@@ -689,8 +642,8 @@ export function createTools(config: TaskConfig): ToolDef[] {
           {
             uuid: UUID_SCHEMA,
             actor: ACTOR_SCHEMA,
-            note: { type: "string", description: "Optional note recorded as an audit annotation." },
-            force: { type: "boolean", description: "Bypass the lifecycle guard for this transition; use only deliberately, as the bypass is annotated where the tool records one." },
+            note: { type: "string", description: "Optional note recorded as a task annotation." },
+            force: { type: "boolean", description: "Explicitly bypass eligible lifecycle guards." },
           },
           ["uuid", "actor"],
         ),
@@ -730,7 +683,7 @@ export function createTools(config: TaskConfig): ToolDef[] {
           {
             uuid: UUID_SCHEMA,
             actor: ACTOR_SCHEMA,
-            evidence: { type: "string", description: "Proof of completed work: tests run, PR/commit links, or acceptance results." },
+            evidence: { type: "string", description: "Review evidence supporting approval." },
             reviewer: { type: "string", description: "Recorded in the annotation (no reviewer UDA on the shared pool)." },
           },
           ["uuid", "actor", "evidence"],
@@ -775,8 +728,8 @@ export function createTools(config: TaskConfig): ToolDef[] {
           {
             uuid: UUID_SCHEMA,
             actor: ACTOR_SCHEMA,
-            note: { type: "string", description: "Optional note recorded as an audit annotation." },
-            force: { type: "boolean", description: "Bypass the lifecycle guard for this transition; use only deliberately, as the bypass is annotated where the tool records one." },
+            note: { type: "string", description: "Optional note recorded as a task annotation." },
+            force: { type: "boolean", description: "Explicitly bypass eligible lifecycle guards." },
           },
           ["uuid", "actor"],
         ),
@@ -813,7 +766,7 @@ export function createTools(config: TaskConfig): ToolDef[] {
           {
             uuid: UUID_SCHEMA,
             actor: ACTOR_SCHEMA,
-            note: { type: "string", description: "Optional note recorded as an audit annotation." },
+            note: { type: "string", description: "Optional note recorded as a task annotation." },
             force: {
               type: "boolean",
               description: "Complete without the approval guard.",
@@ -927,169 +880,6 @@ export function createTools(config: TaskConfig): ToolDef[] {
       });
 
       tools.push({
-        name: "agent_queue",
-        description:
-          "List pending tasks currently claimed by one actor, returning {tasks, count, total_matching} sorted as stored by the pool export. Use to resume your own claimed work; use task_next for unclaimed actionable tasks and task_review_queue for submitted work. Required actor must match the latest '[actor] claimed:' annotation (audit label, optionally allowlisted); limit defaults 50 and is clamped to 1\u2013500. Excludes ready-for-review/review/approved tasks. Read-only for task data, but auto-sync may refresh the local replica first; scope is the configured TASKRC pool.",
-        input: objectSchema({
-          actor: ACTOR_SCHEMA,
-          limit: {
-            type: "integer", minimum: 1, maximum: 500, description: "Max tasks (default 50, max 500)." },
-        }),
-        execute: async (input: any, context: any) => {
-          await maybeSyncBefore(context);
-          assertAllowedActor(input.actor, config);
-          const limit = Math.min(Math.max(input.limit ?? 50, 1), 500);
-          const tasks = (await exportTasks(config, ["status:pending"], {
-            signal: context.signal,
-          })) as Task[];
-          const mine = tasks.filter((t) => {
-            if (hasTag(t, "ready-for-review") || hasTag(t, "review") || hasTag(t, "approved")) {
-              return false;
-            }
-            return hasTag(t, "claimed") && lastClaimActor(t) === input.actor;
-          });
-          const sliced = mine.slice(0, limit);
-          return text({ tasks: sliced, count: sliced.length, total_matching: mine.length });
-        },
-      });
-
-      tools.push({
-        name: "review_queue",
-        description: "List pending tasks awaiting review (+ready-for-review), returning {tasks, count, total_matching}. Use as a reviewer's inbox before task_get/task_approve; use task_agent_queue for claimed work and task_next for unclaimed actionable work. The only parameter, limit, defaults to 50 and is clamped to 1\u2013500; there is no project or reviewer filter, so filter the returned records client-side if needed. Read-only for task data, but auto-sync may refresh the local replica first; scope is the whole configured TASKRC pool, with no per-call auth or rate limit.",
-        input: objectSchema({
-          limit: {
-            type: "integer", minimum: 1, maximum: 500, description: "Max tasks (default 50, max 500)." },
-        }),
-        execute: async (input: any, context: any) => {
-          await maybeSyncBefore(context);
-          const limit = Math.min(Math.max(input.limit ?? 50, 1), 500);
-          const tasks = (await exportTasks(config, ["status:pending"], {
-            signal: context.signal,
-          })) as Task[];
-          const queued = applyTagFilter(tasks, ["ready-for-review"]);
-          const sliced = queued.slice(0, limit);
-          return text({ tasks: sliced, count: sliced.length, total_matching: queued.length });
-        },
-      });
-
-      tools.push({
-        name: "next",
-        description:
-          "List the read-only actionable queue, returning {tasks, count, total_matching} sorted by urgency. Use to choose work without claiming it; use task_auto to claim/start the top task and task_list for arbitrary filters. Optional project restricts to one exact project; limit defaults 20 and is clamped to 1\u2013500. Includes only pending tasks that are unstarted, unblocked, not future scheduled/waiting, and not tagged noauto/drain-failed/drain-claimed/blocked/review/approved; claimed-by-others tasks can still appear, so check claim annotations. Auto-sync may refresh the replica first.",
-        input: objectSchema({
-          project: { type: "string", description: "Exact Taskwarrior project name (dot hierarchy allowed, e.g. app.backend)." },
-          limit: {
-            type: "integer", minimum: 1, maximum: 500, description: "Max tasks (default 20, max 500)." },
-        }),
-        execute: async (input: any, context: any) => {
-          await maybeSyncBefore(context);
-          const limit = Math.min(Math.max(input.limit ?? 20, 1), 500);
-          const queue = await actionableQueue(context, input.project);
-          const sliced = queue.slice(0, limit);
-          return text({ tasks: sliced, count: sliced.length, total_matching: queue.length });
-        },
-      });
-
-      tools.push({
-        name: "blocked_tasks",
-        description: "List pending blocked tasks, returning {tasks, count, total_matching}. Use to find work stalled on dependencies; use task_get to see each task's depends UUIDs and task_remove_dependency when a blocker clears. The only parameter, limit, defaults to 50 and is clamped to 1\u2013500; there is no project filter. Matches Taskwarrior's BLOCKED virtual tag or a literal blocked tag within the configured TASKRC pool. Read-only for task data, but auto-sync may refresh the local replica first; no per-call auth or rate limit applies.",
-        input: objectSchema({
-          limit: {
-            type: "integer", minimum: 1, maximum: 500, description: "Max tasks (default 50, max 500)." },
-        }),
-        execute: async (input: any, context: any) => {
-          await maybeSyncBefore(context);
-          const limit = Math.min(Math.max(input.limit ?? 50, 1), 500);
-          const tasks = (await exportTasks(config, ["status:pending", "(+BLOCKED or +blocked)"], {
-            signal: context.signal,
-          })) as Task[];
-          const blocked = tasks;
-          const sliced = blocked.slice(0, limit);
-          return text({ tasks: sliced, count: sliced.length, total_matching: blocked.length });
-        },
-      });
-
-      tools.push({
-        name: "waiting",
-        description: "List waiting tasks hidden until their wait date, returning {tasks, count, total_matching} sorted by wait date. Use to audit deferred work; use task_list with status waiting for richer filters and task_modify to change a wait date. Optional project restricts to one exact project; limit defaults 50 and is clamped to 1\u2013500. Scope is the configured TASKRC pool. Read-only for task data, but auto-sync may refresh the local replica first; waiting tasks are excluded from task_next/task_auto until due. No per-call auth or rate limit.",
-        input: objectSchema({
-          project: { type: "string", description: "Exact Taskwarrior project name (dot hierarchy allowed, e.g. app.backend)." },
-          limit: {
-            type: "integer", minimum: 1, maximum: 500, description: "Max tasks (default 50, max 500)." },
-        }),
-        execute: async (input: any, context: any) => {
-          await maybeSyncBefore(context);
-          const limit = Math.min(Math.max(input.limit ?? 50, 1), 500);
-          const args = ["status:waiting"];
-          if (input.project) args.push(`project:${input.project}`);
-          const tasks = sortTasks((await exportTasks(config, args, { signal: context.signal })) as Task[], "wait", false);
-          const sliced = tasks.slice(0, limit);
-          return text({ tasks: sliced, count: sliced.length, total_matching: tasks.length });
-        },
-      });
-
-      tools.push({
-        name: "projects",
-        description: "List project names present in the configured TASKRC pool, returning {projects:[...]}. Use to pick exact project values for task_list, task_add, task_next, or task_overview; use task_tags for tag names and task_count/task_list for per-project totals, which this tool does not return. No parameters, filters, per-call auth, or rate limit; scope is the server process's Taskwarrior profile, not a user/workspace argument. Read-only for task data, but auto-sync may refresh the local replica first, so newly synced projects can appear.",
-        input: objectSchema({}),
-        execute: async (_input: any, context: any) => {
-          await maybeSyncBefore(context);
-          const output = await runTask(config, ["projects"], { signal: context.signal });
-          return text({ projects: parseListing(output) });
-        },
-      });
-
-      tools.push({
-        name: "tags",
-        description: "List tag names present in the configured TASKRC pool, returning {tags:[...]}. Use to pick exact tags for task_list/task_count filters or task_add; use task_projects for project names. No parameters, counts, per-call auth, or rate limit; lifecycle tags use hyphenated spellings such as ready-for-review, though underscore inputs are normalized by tag-accepting tools. Scope is the server process's Taskwarrior profile, not a user/workspace argument. Read-only for task data, but auto-sync may refresh the local replica first.",
-        input: objectSchema({}),
-        execute: async (_input: any, context: any) => {
-          await maybeSyncBefore(context);
-          const output = await runTask(config, ["tags"], { signal: context.signal });
-          return text({ tags: parseListing(output) });
-        },
-      });
-
-      tools.push({
-        name: "count",
-        description: "Count tasks matching filters in the configured TASKRC pool, returning {count, filtered}. Use for totals without fetching records; use task_list when task bodies are needed and task_overview for the standard queue counts. Filters combine: status (default pending), exact project, all-tags/exclude_tags, case-insensitive search, priority, due bounds, and overdue; filtered:true means client-side filtering was needed for tag/search/priority/date criteria. Read-only for task data, but auto-sync may refresh the local replica first; no pagination, per-call auth, or rate limit.",
-        input: objectSchema({
-          status: STATUS_SCHEMA,
-          project: { type: "string", description: "Exact Taskwarrior project name (dot hierarchy allowed, e.g. app.backend)." },
-          tags: TAG_LIST_SCHEMA,
-          exclude_tags: { type: "array", items: { type: "string", pattern: "^[A-Za-z0-9_-]+$", minLength: 1, maxLength: 64 }, maxItems: 50, description: "Exclude tasks carrying any of these tags." },
-          search: { type: "string", description: "Case-insensitive substring match against description/annotations (client-side)." },
-          priority: PRIORITY_SCHEMA,
-          due_before: { type: "string", description: "Only tasks due on/before this Taskwarrior date/timestamp." },
-          due_after: { type: "string", description: "Only tasks due on/after this Taskwarrior date/timestamp." },
-          overdue: { type: "boolean", description: "Only pending tasks whose due date is in the past." },
-        }),
-        execute: async (input: any, context: any) => {
-          await maybeSyncBefore(context);
-          const status = input.status ?? "pending";
-          const statusFilter: Record<string, string> = {
-            pending: "status:pending",
-            completed: "status:completed",
-            deleted: "status:deleted",
-            waiting: "status:waiting",
-            recurring: "status:recurring",
-            all: "status:pending,completed,deleted,waiting,recurring",
-          };
-          const filter = statusFilter[status];
-          if (!filter) throw new Error(`Unsupported status filter: ${status}`);
-          const filterArgs = [filter];
-          if (input.project) filterArgs.push(`project:${input.project}`);
-          const needsClientFilter = !!(input.tags?.length || input.exclude_tags?.length || input.search || input.priority || input.due_before || input.due_after || input.overdue);
-          if (!needsClientFilter) {
-            return text({ count: await countTasks(config, filterArgs, { signal: context.signal }), filtered: false });
-          }
-          let tasks = (await exportTasks(config, filterArgs, { signal: context.signal })) as Task[];
-          tasks = applyTaskFilters(tasks, input);
-          return text({ count: tasks.length, filtered: true });
-        },
-      });
-
-      tools.push({
         name: "record_decision",
         description:
           "Record a durable decision either as an annotation on an existing task or as a new open +decision task, returning the full task. Use for decisions future agents must find; use task_annotate for ordinary progress notes. Required non-empty decision text; pass taskUuid to annotate that task, or omit it and pass title (created as 'DECISION: <title>') with optional project/tags. Actor defaults to agent and is an audit label, not authentication. Mutating, non-idempotent, and auto-synced; missing both taskUuid and title errors.",
@@ -1104,7 +894,7 @@ export function createTools(config: TaskConfig): ToolDef[] {
             type: "string",
             description: "Required when taskUuid is omitted: short decision title.",
           },
-          project: { type: "string", description: "Exact Taskwarrior project name (dot hierarchy allowed, e.g. app.backend)." },
+          project: { type: "string", description: "Exact Taskwarrior project name; dot-separated hierarchy is allowed." },
           tags: TAG_LIST_SCHEMA,
         }),
         execute: async (input: any, context: any) =>
@@ -1153,29 +943,54 @@ export function createTools(config: TaskConfig): ToolDef[] {
       });
 
       tools.push({
-        name: "overview",
+        name: "summarize",
         description:
-          "Return a board overview of the configured TASKRC pool: {project, pending, blocked, ready_for_review, claimed, projects, tags}. Use as the session-start orientation call; use task_list/task_count for filtered detail and queue tools to act on a category. Optional project scopes the four counts to one exact project, while projects/tags always list the whole pool; counts cover pending tasks only and are not per-user/workspace. Read-only for task data, but auto-sync may refresh the local replica first; no per-call auth or rate limit.",
-        input: objectSchema({ project: { type: "string", description: "Optional exact project scoping the four counts; projects/tags listings remain pool-wide." } }),
+          "Summarize the Taskwarrior pool with pending, blocked, ready-for-review, claimed, and started counts, available project and tag names, and a matching_count for optional status, project, tag, search, priority, and due-date filters. Counts are pool-level, pending lifecycle counts may be scoped to one project, and matching_count uses the supplied filters. Use task_list when you need records or focused queue views. Read-only for task data; auto-sync may refresh the local replica.",
+        input: objectSchema({
+          status: STATUS_SCHEMA,
+          project: { type: "string", description: "Optional project filter for lifecycle counts and matching count." },
+          tags: TAG_LIST_SCHEMA,
+          exclude_tags: { type: "array", items: { type: "string", description: "Tag to exclude." }, description: "Exclude tasks carrying any listed tag." },
+          search: { type: "string", description: "Case-insensitive substring match against descriptions and annotations." },
+          priority: PRIORITY_SCHEMA,
+          due_before: { type: "string", description: "Include tasks due on or before this Taskwarrior date." },
+          due_after: { type: "string", description: "Include tasks due on or after this Taskwarrior date." },
+          overdue: { type: "boolean", description: "Limit to pending tasks whose due date is in the past." },
+        }),
         execute: async (input: any, context: any) => {
           await maybeSyncBefore(context);
           const projectFilter = input.project ? [`project:${input.project}`] : [];
-          const [projectsOut, tagsOut, pending, pendingTasks] = await Promise.all([
+          const [projectsOut, tagsOut, pendingTasks] = await Promise.all([
             runTask(config, ["projects"], { signal: context.signal }),
             runTask(config, ["tags"], { signal: context.signal }),
-            countTasks(config, ["status:pending", ...projectFilter], { signal: context.signal }),
             exportTasks(config, ["status:pending", ...projectFilter], { signal: context.signal }),
           ]);
           // Tag counts are filtered client-side: hyphenated tags (e.g.
           // +ready-for-review) mis-parse in CLI filter expressions, so
           // `task count +ready-for-review` over-counts.
           const tasks = pendingTasks as Task[];
+          const status = input.status ?? "pending";
+          const statusFilters: Record<string, string> = {
+            pending: "status:pending", completed: "status:completed", deleted: "status:deleted",
+            waiting: "status:waiting", recurring: "status:recurring",
+            all: "status:pending,completed,deleted,waiting,recurring",
+          };
+          if (!statusFilters[status]) throw new Error(`Unsupported status filter: ${status}`);
+          const countArgs = [statusFilters[status]];
+          if (input.project) countArgs.push(`project:${input.project}`);
+          let matchingTasks = status === "pending"
+            ? tasks
+            : await exportTasks(config, countArgs, { signal: context.signal }) as Task[];
+          matchingTasks = applyTaskFilters(matchingTasks, input);
           return text({
             project: input.project ?? null,
-            pending,
+            matching_count: matchingTasks.length,
+            count_filters: input,
+            pending: tasks.length,
             blocked: applyTagFilter(tasks, ["blocked"]).length,
             ready_for_review: applyTagFilter(tasks, ["ready-for-review"]).length,
             claimed: applyTagFilter(tasks, ["claimed"]).length,
+            started: tasks.filter((t) => Boolean(t.start)).length,
             projects: parseListing(projectsOut),
             tags: parseListing(tagsOut),
           });
@@ -1205,12 +1020,12 @@ export function createTools(config: TaskConfig): ToolDef[] {
             description: "TaskChampion sync setup mode: local installs/configures a local taskchampion-sync-server on this machine; remote configures taskrc for an existing remote server; none installs Taskwarrior only.",
           },
           syncServerUrl: { type: "string", description: "Remote TaskChampion sync server URL (remote mode). Example: http://127.0.0.1:10222 or https://sync.example.com" },
-          syncPort: { type: "integer", minimum: 1, maximum: 65535, description: "Local sync server listen port (local mode, default 10222)." },
+          syncPort: { type: "number", description: "Local sync server listen port (local mode, default 10222)." },
           listenHost: { type: "string", description: "Local sync server listen host (local mode, default 127.0.0.1)." },
-          dataDir: { type: "string", description: "Local sync server data directory (local mode)." },
+          dataDir: { type: "string", description: "Local sync server data directory (local mode; TASKCHAMPION_DATA_DIR overrides it at script runtime)." },
           clientId: { type: "string", description: "TaskChampion client_id to write into taskrc (optional; placeholder used if omitted)." },
           encryptionSecret: { type: "string", description: "TaskChampion encryption_secret to write into taskrc (optional; placeholder used if omitted). Treat as sensitive." },
-          taskrcPath: { type: "string", description: "Taskrc path to configure (default $HOME/.taskrc in generated script)." },
+          taskrcPath: { type: "string", description: "Taskrc path to configure (TASKRC_PATH or TASKRC overrides it at script runtime; otherwise defaults to $HOME/.taskrc)." },
           serviceName: { type: "string", description: "Local service name (default taskchampion-sync-server)." },
           includeSyncService: {
             type: "boolean",
@@ -1273,14 +1088,14 @@ export function createTools(config: TaskConfig): ToolDef[] {
       tools.push({
         name: "auto",
         description:
-          "Sync, then claim and start either the next actionable task or a newly created task, returning {task, action} (created_and_started, claimed_and_started, started, or none_found with task:null). Use for one-step session start; use task_next to preview without claiming and granular claim/start tools for a chosen UUID. Optional actor (default agent), project, priority, and tags apply to queue selection/creation; supplying description switches to create mode instead of picking from the queue, and force bypasses claim/start guards. Mutating and non-idempotent, with claim/start annotations and auto-sync; check action before assuming work was assigned.",
+          "Sync, then claim and start either the next actionable task or a newly created task, returning {task, action} (created_and_started, claimed_and_started, started, or none_found with task:null). Use for one-step session start; use task_list with view=actionable to preview without claiming and granular claim/start tools for a chosen UUID. Optional actor (default agent), project, priority, and tags apply to queue selection/creation; supplying description switches to create mode instead of picking from the queue, and force bypasses claim/start guards. Mutating and non-idempotent, with claim/start annotations and auto-sync; check action before assuming work was assigned.",
         input: objectSchema({
           actor: ACTOR_SCHEMA,
           description: {
             type: "string",
             description: "If provided, create a new task with this description instead of picking from queue.",
           },
-          project: { type: "string", description: "Exact Taskwarrior project name (dot hierarchy allowed, e.g. app.backend)." },
+          project: { type: "string", description: "Exact Taskwarrior project name; dot-separated hierarchy is allowed." },
           priority: PRIORITY_SCHEMA,
           tags: TAG_LIST_SCHEMA,
           force: { type: "boolean", description: "Force claim/start even if guards would block." },
@@ -1371,8 +1186,17 @@ export function createTools(config: TaskConfig): ToolDef[] {
     tool.output = meta.output;
     tool.annotations = { title: meta.title, ...meta.annotations };
   }
-  const mutations = new Set(["add", "modify", "annotate", "add_dependency", "remove_dependency", "claim", "release", "start", "stop", "submit_for_review", "approve", "complete", "delete", "denotate", "record_decision", "auto"]);
+  const mutations = new Set(["add", "modify", "annotate", "claim", "release", "start", "stop", "submit_for_review", "approve", "complete", "delete", "denotate", "record_decision", "auto"]);
   for (const tool of tools) {
+    if (Object.hasOwn(tool.input.properties ?? {}, "actor")) {
+      const execute = tool.execute;
+      tool.execute = async (input, context) => {
+        const actorRequired = tool.input.required?.includes("actor") === true;
+        const actorUsed = input.actor !== undefined || actorRequired || (tool.name === "modify" && input.note);
+        if (actorUsed) assertAllowedActor(input.actor ?? DEFAULT_ACTOR, config);
+        return execute(input, context);
+      };
+    }
     if (!mutations.has(tool.name)) continue;
     const execute = tool.execute;
     tool.execute = async (input, context) => {

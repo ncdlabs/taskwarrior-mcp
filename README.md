@@ -98,13 +98,15 @@ The reusable agent instructions are in [`SKILL.md`](SKILL.md). They define the l
 
 ## Tool groups
 
-The server exposes 30 tools under the `task_` prefix:
+The server exposes 20 tools under the `task_` prefix:
 
-- **Find and inspect:** `task_sync`, `task_list`, `task_get`, `task_overview`, `task_next`, `task_agent_queue`, `task_review_queue`, `task_blocked_tasks`, `task_waiting`, `task_projects`, `task_tags`, `task_count`
-- **Create and organize:** `task_add`, `task_modify`, `task_add_dependency`, `task_remove_dependency`, `task_delete`, `task_denotate`, `task_record_decision`
+- **Find and inspect:** `task_sync`, `task_list`, `task_get`, `task_summarize`
+- **Create and organize:** `task_add`, `task_modify`, `task_delete`, `task_denotate`, `task_record_decision`
 - **Claim and hand off:** `task_claim`, `task_start`, `task_annotate`, `task_stop`, `task_release`
 - **Review and finish:** `task_submit_for_review`, `task_approve`, `task_complete`
 - **Diagnose and bootstrap:** `task_doctor`, `task_setup`, `task_auto`
+
+`task_list` offers `tasks`, `actionable`, `claimed_by_actor`, `review`, `blocked`, and `waiting` views. `task_summarize` reports lifecycle counts, filtered matching counts, projects, and tags. `task_modify` adds and removes dependencies through its `depends` and `remove_depends` fields.
 
 See [`docs/tools.md`](docs/tools.md) for schemas, lifecycle guards, and behavior details.
 
