@@ -1,6 +1,6 @@
 # Taskwarrior MCP
 
-An stdio MCP server that gives coding agents structured access to a shared Taskwarrior 3 / TaskChampion task pool. Codex, OpenCode, and other MCP clients use the same lifecycle tools.
+An stdio MCP server that gives coding agents structured access to a shared Taskwarrior 3 / TaskChampion task pool. Codex, OpenCode, and other MCP clients use the same 30 lifecycle tools.
 
 The server invokes the local `task` command and does not open a network port. For a pool used by multiple agents, run the MCP process on one designated Taskwarrior host and have every agent connect to that host. Do not run independent MCP writers on separate Taskwarrior replicas for the same pool: TaskChampion sync replicates task history but does not provide a distributed claim lock.
 
