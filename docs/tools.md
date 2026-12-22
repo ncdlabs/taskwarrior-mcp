@@ -1,29 +1,21 @@
 # Tool reference
 
-The MCP server exposes 30 tools using the `task_` prefix. TaskWarrior UUIDs are required for task references because numeric IDs vary between replicas.
+The MCP server exposes 20 tools using the `task_` prefix. TaskWarrior UUIDs are required for task references because numeric IDs vary between replicas.
 
 For multi-agent use, connect all MCP sessions to one designated writer host; see the [shared-writer setup](../README.md#codex-shared-writer-host). The local filesystem locks coordinate cooperating MCP processes on that host, not separate hosts or direct Taskwarrior commands.
 
 ## Find and inspect
 
 - `task_sync` synchronizes the local replica.
-- `task_list` lists tasks with status, project/project_prefix, tag, exclusion, search, priority, due/overdue, sort, offset, and result-limit filters.
+- `task_list` lists tasks with status, project/project_prefix, tag, exclusion, search, priority, due/overdue, sort, offset, and result-limit filters. Its `view` can be `tasks` (default), `actionable`, `claimed_by_actor`, `review`, `blocked`, or `waiting`. The actor is required for `claimed_by_actor`. Queue views preserve the former specialized views' selection rules; `actionable` uses the same eligibility rules as `task_auto` but does not claim or start work.
 - `task_get` returns one task and its annotations by UUID.
-- `task_overview` reports queue counts and project/tag summaries.
-- `task_next` shows the read-only actionable queue (same selection rules as `task_auto`).
-- `task_agent_queue` lists pending tasks currently claimed by an actor (not in review/approved).
-- `task_review_queue` lists tasks awaiting review.
-- `task_blocked_tasks` lists pending tasks matching Taskwarrior's `BLOCKED` virtual tag or the lowercase `blocked` tag.
-- `task_waiting` lists waiting tasks.
-- `task_projects` lists projects.
-- `task_tags` lists tags.
-- `task_count` counts tasks matching filters.
+- `task_summarize` reports lifecycle counts, project/tag listings, and the number of tasks matching status, project, tag, search, priority, or due-date filters. Lifecycle counts are for pending tasks and are optionally project-scoped.
 
 ## Create and organize
 
 - `task_add` creates a task. Search first to avoid duplicates. Supports UDAs only when `TASK_ALLOW_UDAS=1` on a profile that defines them.
 - `task_modify` changes description/project/priority/dates/tags/dependencies, clears fields, and can record a note. Supports UDAs only when `TASK_ALLOW_UDAS=1`.
-- `task_add_dependency` / `task_remove_dependency` manage dependencies between UUIDs.
+- `task_modify` adds dependencies with `depends` and removes them with `remove_depends`.
 - `task_delete` soft-deletes a task (with required reason annotation).
 - `task_denotate` removes an annotation by exact annotation text.
 - `task_record_decision` annotates an existing task or creates a `DECISION:` task.

@@ -1,7 +1,7 @@
 {
   "name": "ncdlabs-taskwarrior-mcp",
-  "version": "0.2.3",
-  "description": "30 Taskwarrior and TaskChampion lifecycle tools over MCP stdio",
+  "version": "0.3.0",
+  "description": "20 Taskwarrior and TaskChampion lifecycle tools over MCP stdio",
   "license": "MIT",
   "type": "module",
   "engines": {

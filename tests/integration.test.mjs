@@ -242,7 +242,7 @@ describe("integration: Taskwarrior MCP tools", () => {
     });
   });
 
-  describe("task_add_dependency", () => {
+  describe("task_modify dependency", () => {
     it("adds a dependency between two tasks", async () => {
       const uuidA = await createTestTask("Integration test: dependency A");
       const uuidB = await createTestTask("Integration test: dependency B");
@@ -389,7 +389,7 @@ describe("integration: Taskwarrior MCP tools", () => {
     });
   });
 
-  describe("task_agent_queue", () => {
+  describe("task_list claimed_by_actor view", () => {
     it("finds tasks for an actor", async () => {
       const uuid = await createTestTask("Integration test: agent-queue");
       await runTask(config, [uuid, "modify", "+claimed"]);
@@ -405,7 +405,7 @@ describe("integration: Taskwarrior MCP tools", () => {
     });
   });
 
-  describe("task_review_queue", () => {
+  describe("task_list review view", () => {
     it("finds tasks in review", async () => {
       const uuid = await createTestTask("Integration test: review-queue");
       await runTask(config, [uuid, "modify", "+ready-for-review"]);
@@ -415,7 +415,7 @@ describe("integration: Taskwarrior MCP tools", () => {
     });
   });
 
-  describe("task_blocked_tasks", () => {
+  describe("task_list blocked view", () => {
     it("finds blocked tasks", async () => {
       const uuid = await createTestTask("Integration test: blocked");
       await runTask(config, [uuid, "modify", "+blocked"]);
@@ -450,7 +450,7 @@ describe("integration: Taskwarrior MCP tools", () => {
     });
   });
 
-  describe("task_overview", () => {
+  describe("task_summarize", () => {
     it("returns board overview", async () => {
       const projectsOut = await runTask(config, ["projects"]);
       const tagsOut = await runTask(config, ["tags"]);

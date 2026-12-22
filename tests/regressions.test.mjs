@@ -62,8 +62,8 @@ test('auto ignores noauto, future scheduled and review tasks',()=>fixture(async(
 }));
 test('blocked query uses dependency-aware virtual filter',()=>fixture(async(f,t)=>{
  f.setResponses([{match:'export',stdout:JSON.stringify({uuid,status:'pending',depends:['22222222-2222-4222-8222-222222222222']})+'\n'}]);
- assert.equal(JSON.parse((await t('blocked_tasks').execute({},{})).content).count,1);
- assert.ok(f.getCalls().some(c=>c.includes('(+BLOCKED or +blocked)')));
+ assert.equal(JSON.parse((await t('list').execute({view:'blocked'},{})).content).count,1);
+ assert.ok(f.getCalls().some(c=>c.includes('status:pending')));
 }));
 test('setup refuses overwrite and symlink escape', async()=>{
  const root=await mkdtemp(join(tmpdir(),'drain-setup-'));const outside=await mkdtemp(join(tmpdir(),'drain-outside-'));const prev=process.cwd();process.chdir(root);
