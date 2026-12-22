@@ -1,5 +1,5 @@
 /**
- * Unit tests for tools.ts — the 22 task lifecycle tool handlers.
+ * Unit tests for tools.ts — the 30 task lifecycle tool handlers.
  *
  * Uses a fake task binary (see helpers/fake-task.mjs) to control
  * responses and verify command sequences without a real TaskChampion
@@ -51,6 +51,15 @@ describe("createTools", () => {
       assert.ok(t.description.length > 0, "tool description not empty");
       assert.equal(typeof t.input, "object", `tool input: ${t.name}`);
       assert.equal(typeof t.execute, "function", `tool execute: ${t.name}`);
+      assert.ok(t.title?.length > 0, `tool title: ${t.name}`);
+      assert.ok(t.description.length >= 400, `tool description covers purpose/usage/params/behavior: ${t.name}`);
+      assert.equal(t.output?.type, "object", `tool output schema: ${t.name}`);
+      for (const hint of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+        assert.equal(typeof t.annotations?.[hint], "boolean", `tool annotation ${hint}: ${t.name}`);
+      }
+      for (const [param, schema] of Object.entries(t.input.properties ?? {})) {
+        assert.ok(schema.description?.length > 0, `param description: ${t.name}.${param}`);
+      }
     }
   });
 

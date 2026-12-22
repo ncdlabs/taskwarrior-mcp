@@ -36,7 +36,7 @@ const INSTRUCTIONS = `Taskwarrior shared-pool lifecycle. Follow these rules on e
 8. INSPECT FAILED MUTATIONS. A lifecycle operation may run several Taskwarrior commands. If it returns an error, inspect the task before retrying; partial local changes may have occurred. The server attempts a recovery sync when automatic sync is enabled.`;
 
 const server = new Server(
-  { name: "taskwarrior-mcp", version: "0.2.1" },
+  { name: "taskwarrior-mcp", version: "0.2.3" },
   { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
 );
 
@@ -46,8 +46,11 @@ const tools = createTools(config);
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: tools.map((t) => ({
     name: `task_${t.name}`,
+    title: t.title,
     description: t.description,
     inputSchema: t.input,
+    outputSchema: t.output,
+    annotations: t.annotations,
   })),
 }));
 
@@ -58,8 +61,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     throw new Error(`Unknown tool: ${name}`);
   }
   const result = await tool.execute(args ?? {}, {});
-  // Tool handlers return { content: <JSON string> }; surface it as MCP text.
-  return { content: [{ type: "text", text: result.content }] };
+  // Tool handlers return { content: <JSON string> }; surface it as MCP text
+  // plus structuredContent matching the declared outputSchema.
+  let structuredContent: Record<string, unknown> | undefined;
+  try {
+    const parsed = JSON.parse(result.content);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      structuredContent = parsed;
+    }
+  } catch { /* text-only result */ }
+  return {
+    content: [{ type: "text", text: result.content }],
+    ...(structuredContent ? { structuredContent } : {}),
+  };
 });
 
 async function main() {
